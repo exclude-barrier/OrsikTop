@@ -4,6 +4,30 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Inference-first layout from 110 columns.** With at least 110 columns and
+  room for every panel (about 40 rows connected, 32 offline), LLM INFERENCE
+  sits on top at its native width with a new THROUGHPUT · 60 s panel beside
+  it (decode above prefill, current value and window maximum). Below: GPU with
+  a new SLOTS panel under it, SYSTEM beside them, then HISTORY (host graphs
+  only; the LLM rates moved up) and PROCESSES. Narrower or shorter terminals
+  keep the classic layout unchanged.
+- **SLOTS panel.** One row per `/slots` entry: state (BUSY/IDLE), a context
+  bar, percentage and `used / capacity`; the slot that supplies the CTX row is
+  marked `*`. Without `/slots` the panel says so instead of inventing slot
+  state; slots that do not fit end in a `+N more` line. In the inference-first
+  layout it replaces the one-line slot overview of the LLM panel.
+- **Header names model and phase.** `OrsikTop · ONLINE · GENERATING
+  Qwen3.8-27B @ 127.0.0.1:8080`: the request phase follows the link state for
+  a connected, fresh sample, and the model precedes the endpoint. Offline, the
+  header keeps `LLM ENDPOINT <endpoint>`. The `btop for local LLM Orks`
+  tagline is gone from the header.
+- **GPU rows drop whole fields when narrow.** A GPU panel narrower than its
+  rows ends on a complete `LABEL value` pair instead of a word cut in half.
+- Eight new regression tests: the Rust gate is now **618** (609 run + 9
+  ignored).
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

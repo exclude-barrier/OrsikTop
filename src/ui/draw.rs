@@ -11,10 +11,11 @@ use ratatui::{
 
 use super::{
     button_span, compact_endpoint, draw_gpu, draw_help_popup, draw_history, draw_llm,
-    draw_processes, draw_server_selector, draw_settings_popup, draw_system, enc_dec_idle, fit_cell,
-    friendly_llm_error, llm_link_status, load_average_text, metrics_unavailable_reason,
-    system_panel_height, GpuMapping, GpuStats, LlmStats, ProcessStats, ServerSummary, SystemStats,
-    UiState, BG_BLACK, CYAN, DIM_GREEN, MUTED, ORK_GREEN, WHITE, YELLOW,
+    draw_llm_rate_history_stacked, draw_llm_with, draw_processes, draw_server_selector,
+    draw_settings_popup, draw_slots, draw_system, enc_dec_idle, fit_cell, friendly_llm_error,
+    llm_link_status, llm_phase, load_average_text, metrics_unavailable_reason, system_panel_height,
+    GpuMapping, GpuStats, LlmStats, ProcessStats, ServerSummary, SystemStats, UiState, BG_BLACK,
+    CYAN, DIM_GREEN, MUTED, ORK_GREEN, WHITE, YELLOW,
 };
 
 const REFRESH_CONTROL_WIDTH: u16 = 22;
@@ -30,6 +31,19 @@ const COMPACT_MIN_HEIGHT: u16 = 16;
 /// reduced [`draw_compact`] layout is drawn instead of the dead-end notice.
 const FULL_MIN_WIDTH: u16 = 72;
 const FULL_MIN_HEIGHT: u16 = 22;
+/// Narrowest terminal that gets the inference-first layout (LLM panel and its
+/// THROUGHPUT graphs side by side on top). Narrower terminals keep the classic
+/// layout unchanged.
+const INFERENCE_FIRST_MIN_WIDTH: u16 = 110;
+/// Width of the LLM INFERENCE panel in the inference-first layout: its rows
+/// are laid out for this width (two 30-cell metric columns plus labels).
+const INFERENCE_LLM_WIDTH: u16 = 82;
+/// Rows the history/process row needs at least in the inference-first layout.
+const INFERENCE_BOTTOM_MIN_HEIGHT: u16 = 8;
+/// SYSTEM column width in the inference-first layout: the narrowest that keeps
+/// its full view (35 inner cells, see `system_full_view`) plus the per-core
+/// minibars, so the GPU panel beside it keeps as many columns as possible.
+const INFERENCE_SYSTEM_WIDTH: u16 = 42;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RefreshControls {
@@ -85,6 +99,27 @@ pub fn draw(
 
     let llm_height = if llm.connected { 12 } else { 5 };
     let system_height = system_panel_height(system);
+
+    if let Some(rows) = inference_first_rows(area, llm_height, system_height, gpu) {
+        draw_header(
+            frame,
+            rows[0],
+            llm,
+            state,
+            server,
+            refresh_ms,
+            server_auto,
+            servers,
+            selected_server,
+            overflow.len(),
+        );
+        draw_inference_row(frame, rows[1], llm, state, gpu_map);
+        draw_hardware_row(frame, rows[2], gpu, gpu_map, system, llm);
+        draw_bottom_inference(frame, rows[3], state, &system.processes);
+        draw_footer(frame, rows[4], llm, gpu, state);
+        draw_overlays(frame, area, servers, selected_server, overflow, state);
+        return;
+    }
     let middle_height = llm_height.max(system_height);
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
     let history_required = 3 + gpu_height + middle_height + 5 + 3;
@@ -348,21 +383,31 @@ fn draw_header(
                 Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD),
             ),
             Span::styled("· ", Style::default().fg(DIM_GREEN)),
+            Span::styled(status, status_style),
         ];
-
-        if left_width >= 78 {
+        // The request phase (GENERATING, PREFILL, IDLE, …) next to the link
+        // state, so the header alone answers "is it working right now". Only
+        // for a connected, fresh sample: offline and reconnecting already say
+        // so in the link state.
+        if llm.connected && !llm.reconnecting {
+            let (phase, phase_color) = llm_phase(llm);
+            spans.push(Span::styled(" · ", Style::default().fg(DIM_GREEN)));
+            spans.push(Span::styled(phase, Style::default().fg(phase_color)));
+        }
+        spans.push(Span::raw("   "));
+        // Model then endpoint: `Qwen3.8-27B @ 127.0.0.1:8080`. The model is
+        // capped so the endpoint stays visible on ordinary widths.
+        if llm.connected && !llm.model.is_empty() {
+            let model_width = (left_width as usize / 3).clamp(12, 40);
             spans.push(Span::styled(
-                "btop for local LLM Orks   ",
+                fit_cell(&llm.model, model_width),
                 Style::default().fg(WHITE),
             ));
+            spans.push(Span::styled(" @ ", Style::default().fg(DIM_GREEN)));
+        } else {
+            spans.push(Span::styled("LLM ENDPOINT ", Style::default().fg(WHITE)));
         }
-
-        spans.extend([
-            Span::styled(status, status_style),
-            Span::styled("   ", Style::default()),
-            Span::styled("LLM ENDPOINT ", Style::default().fg(WHITE)),
-            Span::styled(endpoint, Style::default().fg(MUTED)),
-        ]);
+        spans.push(Span::styled(endpoint, Style::default().fg(MUTED)));
         if server_auto {
             spans.push(Span::styled(" ·auto", Style::default().fg(MUTED)));
         }
@@ -406,6 +451,101 @@ fn draw_header(
     }
 }
 
+/// Row split of the inference-first layout, or `None` when the terminal is too
+/// small for it (the classic layout is drawn then):
+/// header · LLM + THROUGHPUT · GPU + SLOTS | SYSTEM · HISTORY | PROCESSES · footer.
+fn inference_first_rows(
+    area: Rect,
+    llm_height: u16,
+    system_height: u16,
+    gpu: &GpuStats,
+) -> Option<std::rc::Rc<[Rect]>> {
+    let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
+    let hardware_height = system_height.max(gpu_height + 3);
+    let required = 3 + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + 3;
+    if area.width < INFERENCE_FIRST_MIN_WIDTH || area.height < required {
+        return None;
+    }
+    Some(
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Length(llm_height),
+                Constraint::Length(hardware_height),
+                Constraint::Min(INFERENCE_BOTTOM_MIN_HEIGHT),
+                Constraint::Length(3),
+            ])
+            .split(area),
+    )
+}
+
+/// LLM INFERENCE at its native width, the 60 s decode/prefill graphs beside it.
+fn draw_inference_row(
+    frame: &mut Frame,
+    area: Rect,
+    llm: &LlmStats,
+    state: &UiState,
+    gpu_map: &GpuMapping,
+) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(INFERENCE_LLM_WIDTH), Constraint::Min(0)])
+        .split(area);
+    draw_llm_with(frame, cols[0], llm, state, gpu_map, false);
+
+    let block = Block::default()
+        .title(" THROUGHPUT · 60 s ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(DIM_GREEN));
+    let inner = block.inner(cols[1]);
+    frame.render_widget(block, cols[1]);
+    if inner.width >= 20 && inner.height >= 4 {
+        draw_llm_rate_history_stacked(frame, inner, state);
+    }
+}
+
+/// GPU with the SLOTS panel below it on the left, SYSTEM on the right.
+fn draw_hardware_row(
+    frame: &mut Frame,
+    area: Rect,
+    gpu: &GpuStats,
+    gpu_map: &GpuMapping,
+    system: &SystemStats,
+    llm: &LlmStats,
+) {
+    let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(INFERENCE_SYSTEM_WIDTH),
+        ])
+        .split(area);
+    let left = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(gpu_height), Constraint::Min(3)])
+        .split(cols[0]);
+    draw_gpu(frame, left[0], gpu, gpu_map);
+    draw_slots(frame, left[1], llm);
+    draw_system(frame, cols[1], system);
+}
+
+/// HISTORY without the LLM rates (they sit in THROUGHPUT) beside PROCESSES.
+fn draw_bottom_inference(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut UiState,
+    processes: &[ProcessStats],
+) {
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+        .split(area);
+    draw_history(frame, panes[0], state, false);
+    draw_processes(frame, panes[1], processes, state);
+}
+
 fn draw_llm_and_system(
     frame: &mut Frame,
     area: Rect,
@@ -426,7 +566,7 @@ fn draw_llm_and_system(
 fn draw_bottom(frame: &mut Frame, area: Rect, state: &mut UiState, processes: &[ProcessStats]) {
     // Keep very narrow terminals useful instead of crushing both panes.
     if area.width < 100 {
-        draw_history(frame, area, state);
+        draw_history(frame, area, state, true);
         return;
     }
 
@@ -435,7 +575,7 @@ fn draw_bottom(frame: &mut Frame, area: Rect, state: &mut UiState, processes: &[
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
         .split(area);
 
-    draw_history(frame, panes[0], state);
+    draw_history(frame, panes[0], state, true);
     draw_processes(frame, panes[1], processes, state);
 }
 

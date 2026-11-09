@@ -71,6 +71,33 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
     );
 }
 
+/// DECODE above PREFILL, each a full-width graph: the THROUGHPUT panel of the
+/// inference-first layout, where the panel is too narrow for two columns.
+pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state: &UiState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+    draw_llm_rate_history_column(
+        frame,
+        rows[0],
+        "DECODE",
+        &state.llm_history.decode,
+        state.llm_history.last_observed_at,
+        ORK_GREEN,
+        false,
+    );
+    draw_llm_rate_history_column(
+        frame,
+        rows[1],
+        "PREFILL",
+        &state.llm_history.prefill,
+        state.llm_history.last_observed_at,
+        CYAN,
+        false,
+    );
+}
+
 pub(super) fn draw_llm_rate_history_column(
     frame: &mut Frame,
     area: Rect,
@@ -139,7 +166,15 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
     })
 }
 
-pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
+/// `include_llm_rates`: add the DECODE/PREFILL cells beside the host graphs.
+/// The inference-first layout passes `false` because its THROUGHPUT panel
+/// already shows both rates; the classic layout passes `true`.
+pub(super) fn draw_history(
+    frame: &mut Frame,
+    area: Rect,
+    state: &UiState,
+    include_llm_rates: bool,
+) {
     let block = Block::default()
         .title(" HISTORY · 60 s ")
         .borders(Borders::ALL)
@@ -153,7 +188,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
 
     // On a normal full layout, add the two LLM rates beside the host history.
     // Narrow panes keep the 2x2 host grid so the graphs stay readable.
-    if inner.width >= 60 && inner.height >= 10 {
+    if include_llm_rates && inner.width >= 60 && inner.height >= 10 {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])

@@ -8,8 +8,8 @@ use ratatui::{
 };
 
 use super::widgets::{
-    fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line, optional_number, percent,
-    unavailable_meter_line,
+    drop_overflowing_fields, fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line,
+    optional_number, percent, unavailable_meter_line,
 };
 use super::{CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuStats, MappedGpu};
@@ -313,6 +313,10 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
     }
 
     lines.truncate(inner.height as usize);
+    let lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .map(|line| drop_overflowing_fields(line, inner.width as usize))
+        .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 }
 

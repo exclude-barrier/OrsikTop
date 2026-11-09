@@ -1324,3 +1324,95 @@ fn gpu_io_shows_positive_pcie_traffic_below_one_percent() {
     gpu.pcie_link_width = None;
     assert!(!render_gpu_panel(&gpu, 150, 6).contains("<1%"));
 }
+
+/// A connected two-slot server: slot 0 busy and supplying the CTX row.
+fn two_slot_llm() -> LlmStats {
+    LlmStats {
+        connected: true,
+        metrics_available: true,
+        model: "Qwen3.8-27B-UD-Q4_K_M".to_string(),
+        slots_available: true,
+        slot_count: 2,
+        busy_slots: 1,
+        context_slot_id: Some(0),
+        slot_overview: vec![
+            LlmSlotInfo {
+                id: 0,
+                busy: true,
+                context_used: Some(52_000),
+                context_size: Some(131_072),
+            },
+            LlmSlotInfo {
+                id: 1,
+                busy: false,
+                context_used: Some(8_200),
+                context_size: Some(131_072),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn inference_first_layout_draws_throughput_and_slots_panels_at_120x40() {
+    let mut state = UiState::default();
+    let text = render_dashboard(120, 40, 1000, &two_slot_llm(), &mut state);
+    assert!(text.contains("THROUGHPUT · 60 s"), "{text}");
+    assert!(text.contains("SLOTS · 1/2 busy"), "{text}");
+    assert!(text.contains("BUSY") && text.contains("IDLE"), "{text}");
+    // The SLOTS panel replaces the one-line overview in the LLM panel.
+    assert!(
+        !text.contains("S0 52.0k*"),
+        "overview row must be hidden:\n{text}"
+    );
+    // Header: model and endpoint together.
+    assert!(
+        text.contains("Qwen3.8-27B-UD-Q4_K_M @ 127.0.0.1:8080"),
+        "{text}"
+    );
+}
+
+#[test]
+fn narrow_terminals_keep_the_classic_layout() {
+    let mut state = UiState::default();
+    let text = render_dashboard(100, 40, 1000, &two_slot_llm(), &mut state);
+    assert!(!text.contains("THROUGHPUT"), "{text}");
+    assert!(!text.contains("SLOTS · 1/2 busy"), "{text}");
+    // The classic LLM panel keeps its per-slot overview row.
+    assert!(text.contains("S0 52.0k*"), "{text}");
+}
+
+#[test]
+fn short_terminals_keep_the_classic_layout_even_when_wide() {
+    let mut state = UiState::default();
+    let text = render_dashboard(160, 30, 1000, &two_slot_llm(), &mut state);
+    assert!(!text.contains("THROUGHPUT"), "{text}");
+}
+
+#[test]
+fn header_names_the_endpoint_without_a_model_while_offline() {
+    let llm = LlmStats::default();
+    let mut state = UiState::default();
+    let text = render_dashboard(120, 40, 1000, &llm, &mut state);
+    assert!(text.contains("LLM ENDPOINT 127.0.0.1:8080"), "{text}");
+    assert!(!text.contains(" @ "), "{text}");
+}
+
+#[test]
+fn gpu_rows_drop_whole_fields_instead_of_cutting_words() {
+    let line = Line::from(vec![
+        label_span(" GPU   "),
+        fixed_data_pair("CORE", "800 MHz".to_string(), WHITE, 21),
+        fixed_data_pair("PSTATE", "P0".to_string(), WHITE, 16),
+    ]);
+    let kept = drop_overflowing_fields(line.clone(), 30);
+    let text: String = kept
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(text.contains("CORE"), "{text}");
+    assert!(!text.contains("PST"), "no half field: {text}");
+    // Enough room: nothing is dropped.
+    assert_eq!(drop_overflowing_fields(line, 80).spans.len(), 3);
+}

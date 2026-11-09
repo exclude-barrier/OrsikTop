@@ -287,6 +287,37 @@ pub(super) fn fixed_data_pair(
     Span::styled(format!("{text:<width$}"), Style::default().fg(color))
 }
 
+/// Drop trailing `fixed_data_pair` fields that would not fit in `width` cells,
+/// whole field by whole field, so a narrow panel ends on a complete
+/// `LABEL value` pair instead of a word cut in half. The meter and its value
+/// are never dropped: only spans shaped like a data pair (two leading spaces)
+/// are removed. Trailing padding of the last kept span does not count.
+pub(super) fn drop_overflowing_fields(mut line: Line<'static>, width: usize) -> Line<'static> {
+    let visible = |line: &Line<'static>| -> usize {
+        let count = line.spans.len();
+        line.spans
+            .iter()
+            .enumerate()
+            .map(|(index, span)| {
+                if index + 1 == count {
+                    span.content.trim_end().chars().count()
+                } else {
+                    span.content.chars().count()
+                }
+            })
+            .sum()
+    };
+    while visible(&line) > width
+        && line
+            .spans
+            .last()
+            .is_some_and(|span| span.content.starts_with("  "))
+    {
+        line.spans.pop();
+    }
+    line
+}
+
 pub(super) fn meter_line(
     label: &'static str,
     percent: f64,

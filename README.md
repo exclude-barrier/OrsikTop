@@ -99,7 +99,7 @@ There are no automatic background update checks. Full controls, configuration, C
 - **GPUs:** NVIDIA uses NVML; AMD uses amdgpu sysfs/hwmon; Intel uses i915/xe sysfs/hwmon. Metrics are not identical across vendors. AMD hardware and NVIDIA MIG remain fixture-tested, not live-verified. See the [hardware support matrix](docs/HARDWARE_SUPPORT.md) and [backend compatibility reference](docs/BACKEND_VERSIONS.md).
 - **Remote servers:** LLM telemetry can come from remote endpoints. CPU, RAM, GPU and process panels describe the machine running OrsikTop, not the remote host. Remote server-to-GPU association remains unknown.
 - **Server limit:** at most 16 servers are polled. Extra configured endpoints are retained and marked **NOT MONITORED — limit reached**, not reported as offline.
-- **Terminal size:** the full dashboard needs at least **72×22** cells. A reduced layout works from **54×16**; smaller terminals show a resize notice.
+- **Terminal size:** the full dashboard needs at least **72×22** cells. A reduced layout works from **54×16**; smaller terminals show a resize notice. From **110** columns and about **40** rows the inference-first layout (LLM and throughput on top, a SLOTS panel beside the GPU) is drawn.
 - **Measurements:** `CTX` is reported slot context occupancy, not request progress or exact physical KV-cache use. `REQUEST` describes the in-flight request. Unavailable values stay `—`.
 - **Configuration compatibility (unreleased changes on `main`):** additional servers are saved as a JSON array so URLs containing commas survive restart. Legacy comma-separated lists remain readable, but older OrsikTop versions cannot read the new format. See [configuration](docs/USAGE.md).
 
