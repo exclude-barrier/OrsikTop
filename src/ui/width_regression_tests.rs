@@ -402,12 +402,6 @@ fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
     let ctx = rows
         .iter()
         .filter(|row| row.contains("CTX"))
-        .map(|row| {
-            row.chars()
-                .skip(1)
-                .take(row.chars().count().saturating_sub(2))
-                .collect::<String>()
-        })
         .map(|inner| inner.trim_end().to_string())
         .next()
         .unwrap_or_else(|| panic!("keine CTX-Zeile gerendert:\n{text}"));
@@ -429,21 +423,21 @@ fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
 
 #[test]
 fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
-    // Noch schmaler (Panel 40 → inner 38) mit langem CJK-Namen: die CTX-Zeile
+    // Noch schmaler (Panel 38 → inner 38, Abschnitte ohne Seitenrand) mit langem CJK-Namen: die CTX-Zeile
     // bleibt die letzte Kernzeile und das Paar vollständig. Degradationsregel
     // (wie layout_regression_tests::overflowing_ctx_row_drops_the_unit_before_any_digit):
     // erst die Einheit " tok" entfällt, dann kein einziger Digit — das Paar
     // endet vollständig am Panelrand.
     let llm = llm_with_model("日本語モデル名前テスト");
-    let rows = render_llm_panel_rows(&llm, 40, 12);
+    let rows = render_llm_panel_rows(&llm, 38, 12);
     let text = rows.join("\n");
     let ctx = rows
         .iter()
         .find(|row| row.contains("CTX"))
         .unwrap_or_else(|| panic!("keine CTX-Zeile gerendert:\n{text}"));
     assert!(
-        ctx.ends_with("78,800 / 1,048,576│"),
-        "CTX-Paar muss auch bei Panel 40 vollständig bleiben, got: {ctx:?}"
+        ctx.trim_end().ends_with("78,800 / 1,048,576"),
+        "CTX-Paar muss auch bei Panel 38 vollständig bleiben, got: {ctx:?}"
     );
     assert!(
         !ctx.contains("tok"),

@@ -45,6 +45,7 @@ use dialogs::{
 };
 pub use draw::draw;
 pub(crate) use draw::uses_full_layout;
+pub(crate) use draw::BAR_ROWS as HEADER_ROWS;
 #[cfg(test)]
 use draw::{draw_footer, footer_status};
 pub use draw::{rect_contains, refresh_controls};
@@ -111,19 +112,34 @@ const PROCESS_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 /// token-bearing URLs, short enough to keep the draft line bounded).
 const MAX_SERVER_DRAFT_CHARS: usize = 1024;
 
+// Colour carries meaning only (design system "OrsikTop TUI", v5): structure is
+// neutral grey, green means "the LLM is producing / OK", blue is prefill, cyan
+// is memory, and yellow/orange/red escalate caution → pressure → failure.
 const BG_BLACK: Color = Color::Rgb(0, 0, 0);
-const BAR_EMPTY: Color = Color::Rgb(48, 52, 48);
-const ORK_GREEN: Color = Color::Rgb(105, 210, 70);
-const BRIGHT_GREEN: Color = Color::Rgb(150, 235, 95);
-const DIM_GREEN: Color = Color::Rgb(70, 135, 60);
-const INNER_GREEN: Color = Color::Rgb(42, 83, 48);
-const MUTED: Color = Color::Rgb(145, 150, 145);
-const YELLOW: Color = Color::Rgb(220, 205, 75);
-const ORANGE: Color = Color::Rgb(230, 145, 60);
-const RED: Color = Color::Rgb(235, 75, 75);
-const CYAN: Color = Color::Rgb(70, 195, 220);
-const WHITE: Color = Color::Rgb(225, 225, 225);
-const PROCESS_SELECTED_BG: Color = Color::Rgb(24, 54, 24);
+/// Empty meter cells.
+const BAR_EMPTY: Color = Color::Rgb(35, 40, 45);
+/// Brand and "producing": decode, OK states, compute busy.
+const ORK_GREEN: Color = Color::Rgb(126, 224, 90);
+/// Positive live state words (CONNECTED/ONLINE); same hue as `ORK_GREEN`.
+const BRIGHT_GREEN: Color = Color::Rgb(126, 224, 90);
+/// Section rules and separators: structure, never meaning.
+const BORDER: Color = Color::Rgb(58, 64, 70);
+/// Inner dividers and scrollbar tracks.
+const DIVIDER: Color = Color::Rgb(38, 43, 48);
+/// Section titles and key names.
+const TITLE: Color = Color::Rgb(180, 186, 193);
+/// Labels and units.
+const MUTED: Color = Color::Rgb(138, 145, 153);
+const YELLOW: Color = Color::Rgb(255, 204, 51);
+const ORANGE: Color = Color::Rgb(255, 140, 26);
+const RED: Color = Color::Rgb(255, 77, 77);
+/// Memory: VRAM, RAM, context, cache.
+const CYAN: Color = Color::Rgb(63, 208, 212);
+/// Prefill throughput.
+const BLUE: Color = Color::Rgb(90, 180, 255);
+/// Values.
+const WHITE: Color = Color::Rgb(232, 234, 237);
+const PROCESS_SELECTED_BG: Color = Color::Rgb(29, 42, 26);
 
 pub struct UiState {
     gpu_history: VecDeque<TimedSample>,

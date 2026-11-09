@@ -4,9 +4,12 @@ use std::time::Duration;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
+    widgets::{Block, Borders},
 };
 
-use super::{BAR_EMPTY, CYAN, INNER_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{
+    BAR_EMPTY, BORDER, CYAN, DIVIDER, MUTED, ORANGE, ORK_GREEN, RED, TITLE, WHITE, YELLOW,
+};
 use crate::cpu::{CpuTopology, CpuVendor};
 
 pub(super) fn format_sample_age(age: Duration) -> String {
@@ -56,7 +59,7 @@ pub(super) fn llm_metric_cell(text: &str, width: usize, color: Color, bold: bool
 }
 
 pub(super) fn llm_sep() -> Span<'static> {
-    Span::styled("  │  ", Style::default().fg(INNER_GREEN))
+    Span::styled("  │  ", Style::default().fg(DIVIDER))
 }
 
 pub(super) fn grouped_u64(value: u64) -> String {
@@ -259,6 +262,22 @@ pub(super) fn compact_endpoint(server: &str) -> String {
         .to_string()
 }
 
+/// A dashboard section: one rule with its title, no side or bottom borders.
+/// Sections replace boxed panels so structure stays quiet and only data is
+/// coloured. Overlays (help, settings, server selector) keep full borders.
+pub(super) fn section_block<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
+    let title: Line<'a> = title.into();
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(BORDER));
+    if title.width() == 0 {
+        return block;
+    }
+    // Line style is the base; spans that carry their own colour (the GPU's
+    // `LLM` marker) keep it.
+    block.title(title.style(Style::default().fg(TITLE).add_modifier(Modifier::BOLD)))
+}
+
 pub(super) fn button_span(text: &'static str) -> Span<'static> {
     Span::styled(
         text,
@@ -394,6 +413,7 @@ pub(super) fn fine_bar_spans(
 
     let total_units = width * 2;
     let units = ((clamp_percent(percent) / 100.0) * total_units as f64).round() as usize;
+    let bar_color = bar_gradient_color(label, percent, fallback);
     let mut spans = Vec::with_capacity(width);
 
     for cell in 0..width {
@@ -405,55 +425,32 @@ pub(super) fn fine_bar_spans(
         }
 
         let glyph = if filled_units == 2 { "⣿" } else { "⣇" };
-        let level = ((start + filled_units) as f64 / total_units as f64 * 100.0).clamp(0.0, 100.0);
-        spans.push(Span::styled(
-            glyph,
-            Style::default().fg(bar_gradient_color(label, level, fallback)),
-        ));
+        spans.push(Span::styled(glyph, Style::default().fg(bar_color)));
     }
 
     spans
 }
 
-pub(super) fn bar_gradient_color(label: &str, level: f64, fallback: Color) -> Color {
-    const DARK_GREEN: Color = Color::Rgb(35, 90, 38);
-    const DARK_CYAN: Color = Color::Rgb(24, 82, 100);
-
-    let stops: &[(f64, Color)] = match label {
-        "GPU" | "CPU" => &[(0.0, DARK_GREEN), (100.0, ORK_GREEN)],
-        "VRAM" => &[
-            (0.0, DARK_CYAN),
-            (90.0, CYAN),
-            (95.0, YELLOW),
-            (98.0, ORANGE),
-            (100.0, RED),
-        ],
-        "RAM" => &[
-            (0.0, DARK_CYAN),
-            (70.0, CYAN),
-            (85.0, YELLOW),
-            (95.0, ORANGE),
-            (100.0, RED),
-        ],
-        "PWR" => &[
-            (0.0, DARK_GREEN),
-            (65.0, ORK_GREEN),
-            (85.0, YELLOW),
-            (95.0, ORANGE),
-            (100.0, RED),
-        ],
-        "CTX" => &[
-            (0.0, DARK_GREEN),
-            (65.0, ORK_GREEN),
-            (80.0, YELLOW),
-            (90.0, ORANGE),
-            (97.0, RED),
-            (100.0, RED),
-        ],
+/// The colour of a whole meter for `label` at `percent`: the metric's own hue
+/// (green for compute, cyan for memory) until its first threshold, then
+/// yellow → orange → red. One colour per bar reads faster than a gradient;
+/// labels without thresholds keep `fallback`.
+pub(super) fn bar_gradient_color(label: &str, percent: f64, fallback: Color) -> Color {
+    let (base, steps): (Color, Option<[f64; 3]>) = match label {
+        "GPU" | "CPU" => (ORK_GREEN, None),
+        "VRAM" => (CYAN, Some([90.0, 95.0, 98.0])),
+        "RAM" => (CYAN, Some([85.0, 95.0, 98.0])),
+        "PWR" => (ORK_GREEN, Some([85.0, 95.0, 100.0])),
+        "CTX" => (CYAN, Some([80.0, 90.0, 97.0])),
         _ => return fallback,
     };
-
-    interpolate_stops(level, stops)
+    let level = clamp_percent(percent);
+    match steps {
+        Some([_, _, critical]) if level >= critical => RED,
+        Some([_, high, _]) if level >= high => ORANGE,
+        Some([warn, _, _]) if level >= warn => YELLOW,
+        _ => base,
+    }
 }
 
 pub(super) fn interpolate_stops(level: f64, stops: &[(f64, Color)]) -> Color {

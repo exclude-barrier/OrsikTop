@@ -1,9 +1,10 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -12,9 +13,7 @@ use super::widgets::{
     bytes_to_gib, clamp_percent, compact_cpu_model, display_width, interpolate_stops, label_span,
     meter_line, percent, truncate_title, unavailable_meter_line, value_span,
 };
-use super::{
-    BAR_EMPTY, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW,
-};
+use super::{BAR_EMPTY, BORDER, BRIGHT_GREEN, CYAN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
 use crate::cpu::{CpuCoreKind, CpuPhysicalCore, CpuTopology};
 use crate::domain::SystemStats;
 
@@ -55,10 +54,7 @@ pub(super) fn system_full_view(width: u16, height: u16) -> bool {
 }
 
 pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
-    let block = Block::default()
-        .title(system_panel_title(&system.cpu_topology, area.width))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(system_panel_title(&system.cpu_topology, area.width));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -590,7 +586,7 @@ pub(super) fn core_usage_color(usage: f64) -> Color {
         value if value >= 75.0 => YELLOW,
         value if value >= 50.0 => BRIGHT_GREEN,
         value if value >= 25.0 => ORK_GREEN,
-        value if value >= 2.0 => DIM_GREEN,
+        value if value >= 2.0 => BORDER,
         _ => BAR_EMPTY,
     }
 }

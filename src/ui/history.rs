@@ -1,4 +1,5 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -14,8 +15,8 @@ use ratatui::{
 
 use super::widgets::{clamp_percent, compact_rate, fit_cell};
 use super::{
-    LlmHistory, TimedSample, UiState, CYAN, DIM_GREEN, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
-    INNER_GREEN, MUTED, ORK_GREEN, WHITE,
+    LlmHistory, TimedSample, UiState, BLUE, CYAN, DIVIDER, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
+    MUTED, ORK_GREEN,
 };
 use crate::domain::LlmStats;
 
@@ -57,7 +58,7 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "PREFILL",
         &state.llm_history.prefill,
         state.llm_history.last_observed_at,
-        CYAN,
+        BLUE,
         true,
     );
     draw_llm_rate_history_column(
@@ -93,7 +94,7 @@ pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state
         "PREFILL",
         &state.llm_history.prefill,
         state.llm_history.last_observed_at,
-        CYAN,
+        BLUE,
         false,
     );
 }
@@ -113,7 +114,7 @@ pub(super) fn draw_llm_rate_history_column(
         } else {
             Borders::NONE
         })
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 8 || inner.height < 2 {
@@ -175,10 +176,7 @@ pub(super) fn draw_history(
     state: &UiState,
     include_llm_rates: bool,
 ) {
-    let block = Block::default()
-        .title(" HISTORY · 60 s ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(" HISTORY · 60 s ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -266,7 +264,7 @@ pub(super) fn draw_history(
             "PREFILL",
             &state.llm_history.prefill,
             state.llm_history.last_observed_at,
-            WHITE,
+            BLUE,
             false,
             false,
         );
@@ -349,7 +347,7 @@ pub(super) fn draw_history_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -409,7 +407,7 @@ pub(super) fn draw_history_rate_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height < 2 {

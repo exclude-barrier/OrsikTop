@@ -77,7 +77,7 @@ fn core_usage_glyph_uses_heatmap_levels() {
 #[test]
 fn core_usage_color_uses_non_red_load_scale() {
     assert_eq!(core_usage_color(0.0), BAR_EMPTY);
-    assert_eq!(core_usage_color(2.0), DIM_GREEN);
+    assert_eq!(core_usage_color(2.0), BORDER);
     assert_eq!(core_usage_color(25.0), ORK_GREEN);
     assert_eq!(core_usage_color(50.0), BRIGHT_GREEN);
     assert_eq!(core_usage_color(75.0), YELLOW);
@@ -572,12 +572,19 @@ fn fine_bar_has_subcell_resolution() {
 }
 
 #[test]
-fn bar_gradients_use_expected_endpoints() {
+fn bar_colours_follow_state_thresholds() {
+    // Compute keeps its hue at any load; memory and power escalate by state.
     assert_eq!(bar_gradient_color("GPU", 100.0, WHITE), ORK_GREEN);
-    assert_eq!(bar_gradient_color("VRAM", 90.0, WHITE), CYAN);
-    assert_eq!(bar_gradient_color("VRAM", 100.0, WHITE), RED);
+    assert_eq!(bar_gradient_color("VRAM", 89.9, WHITE), CYAN);
+    assert_eq!(bar_gradient_color("VRAM", 90.0, WHITE), YELLOW);
+    assert_eq!(bar_gradient_color("VRAM", 95.0, WHITE), ORANGE);
+    assert_eq!(bar_gradient_color("VRAM", 98.0, WHITE), RED);
+    assert_eq!(bar_gradient_color("RAM", 84.9, WHITE), CYAN);
+    assert_eq!(bar_gradient_color("PWR", 84.9, WHITE), ORK_GREEN);
     assert_eq!(bar_gradient_color("PWR", 100.0, WHITE), RED);
-    assert_eq!(bar_gradient_color("CTX", 100.0, WHITE), RED);
+    assert_eq!(bar_gradient_color("CTX", 79.9, WHITE), CYAN);
+    assert_eq!(bar_gradient_color("CTX", 80.0, WHITE), YELLOW);
+    assert_eq!(bar_gradient_color("CTX", 97.0, WHITE), RED);
     assert_eq!(bar_gradient_color("OTHER", 50.0, CYAN), CYAN);
 }
 

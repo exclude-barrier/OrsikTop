@@ -297,7 +297,7 @@ pub(super) fn handle_mouse_event(
             // status line, so a click there must not change the
             // interval behind an invisible control.
             if ui::uses_full_layout(width, height) {
-                let header = Rect::new(0, 0, width, 3);
+                let header = Rect::new(0, 0, width, ui::HEADER_ROWS);
                 if let Some(controls) = ui::refresh_controls(header) {
                     if ui::rect_contains(controls.minus, mouse.column, mouse.row) {
                         change_refresh(refresh_ms, false, refresh_shared);

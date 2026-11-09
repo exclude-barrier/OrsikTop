@@ -1,9 +1,10 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -11,7 +12,7 @@ use super::widgets::{
     drop_overflowing_fields, fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line,
     optional_number, percent, unavailable_meter_line,
 };
-use super::{CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{CYAN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuStats, MappedGpu};
 use crate::gpu;
 
@@ -97,10 +98,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
         Line::from(Span::raw(base_title))
     };
 
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(title.clone());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

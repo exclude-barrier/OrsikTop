@@ -1,6 +1,7 @@
 //! The dashboard layout shell: the full, compact and too-small draw paths
 //! plus the header, LLM/system, bottom and footer panels.
 
+use super::widgets::section_block;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -15,10 +16,12 @@ use super::{
     draw_settings_popup, draw_slots, draw_system, enc_dec_idle, fit_cell, friendly_llm_error,
     llm_link_status, llm_phase, load_average_text, metrics_unavailable_reason, system_panel_height,
     GpuMapping, GpuStats, LlmStats, ProcessStats, ServerSummary, SystemStats, UiState, BG_BLACK,
-    CYAN, DIM_GREEN, MUTED, ORK_GREEN, WHITE, YELLOW,
+    BORDER, CYAN, MUTED, ORK_GREEN, WHITE, YELLOW,
 };
 
 const REFRESH_CONTROL_WIDTH: u16 = 22;
+/// Rows of the header and of the footer: one line plus one rule.
+pub(crate) const BAR_ROWS: u16 = 2;
 
 /// Hard floor below which even the reduced layout cannot be drawn usefully.
 /// At or above this size the dashboard stays usable; below it the too-small
@@ -122,29 +125,29 @@ pub fn draw(
     }
     let middle_height = llm_height.max(system_height);
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
-    let history_required = 3 + gpu_height + middle_height + 5 + 3;
+    let history_required = BAR_ROWS + gpu_height + middle_height + 5 + BAR_ROWS;
     let show_history = area.height >= history_required;
 
     let rows = if show_history {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(5),
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
             ])
             .split(area)
     } else {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(0),
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
             ])
             .split(area)
     };
@@ -220,7 +223,7 @@ fn draw_compact(
     let block = Block::default()
         .title(" OrsikTop · compact ")
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+        .border_style(Style::default().fg(BORDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -235,7 +238,7 @@ fn draw_compact(
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("· ", Style::default().fg(DIM_GREEN)),
+        Span::styled("· ", Style::default().fg(BORDER)),
         Span::styled(compact_endpoint(server), Style::default().fg(MUTED)),
     ];
     if server_auto {
@@ -339,7 +342,7 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
                 Block::default()
                     .title(" OrsikTop ")
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(DIM_GREEN)),
+                    .border_style(Style::default().fg(BORDER)),
             ),
         area,
     );
@@ -358,9 +361,10 @@ fn draw_header(
     selected_server: &str,
     overflow_count: usize,
 ) {
+    // One status line over a rule: no box, so structure stays quiet.
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+        .borders(Borders::BOTTOM)
+        .border_style(Style::default().fg(BORDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -382,7 +386,7 @@ fn draw_header(
                 " OrsikTop ",
                 Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("· ", Style::default().fg(DIM_GREEN)),
+            Span::styled("· ", Style::default().fg(BORDER)),
             Span::styled(status, status_style),
         ];
         // The request phase (GENERATING, PREFILL, IDLE, …) next to the link
@@ -391,7 +395,7 @@ fn draw_header(
         // so in the link state.
         if llm.connected && !llm.reconnecting {
             let (phase, phase_color) = llm_phase(llm);
-            spans.push(Span::styled(" · ", Style::default().fg(DIM_GREEN)));
+            spans.push(Span::styled(" · ", Style::default().fg(BORDER)));
             spans.push(Span::styled(phase, Style::default().fg(phase_color)));
         }
         spans.push(Span::raw("   "));
@@ -403,7 +407,7 @@ fn draw_header(
                 fit_cell(&llm.model, model_width),
                 Style::default().fg(WHITE),
             ));
-            spans.push(Span::styled(" @ ", Style::default().fg(DIM_GREEN)));
+            spans.push(Span::styled(" @ ", Style::default().fg(BORDER)));
         } else {
             spans.push(Span::styled("LLM ENDPOINT ", Style::default().fg(WHITE)));
         }
@@ -462,7 +466,7 @@ fn inference_first_rows(
 ) -> Option<std::rc::Rc<[Rect]>> {
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
     let hardware_height = system_height.max(gpu_height + 3);
-    let required = 3 + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + 3;
+    let required = BAR_ROWS + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + BAR_ROWS;
     if area.width < INFERENCE_FIRST_MIN_WIDTH || area.height < required {
         return None;
     }
@@ -470,11 +474,11 @@ fn inference_first_rows(
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
                 Constraint::Length(llm_height),
                 Constraint::Length(hardware_height),
                 Constraint::Min(INFERENCE_BOTTOM_MIN_HEIGHT),
-                Constraint::Length(3),
+                Constraint::Length(BAR_ROWS),
             ])
             .split(area),
     )
@@ -494,10 +498,7 @@ fn draw_inference_row(
         .split(area);
     draw_llm_with(frame, cols[0], llm, state, gpu_map, false);
 
-    let block = Block::default()
-        .title(" THROUGHPUT · 60 s ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(" THROUGHPUT · 60 s ");
     let inner = block.inner(cols[1]);
     frame.render_widget(block, cols[1]);
     if inner.width >= 20 && inner.height >= 4 {
@@ -615,9 +616,10 @@ pub(super) fn draw_footer(
         ORK_GREEN
     };
 
+    // A rule over one line of key hints.
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(BORDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -660,13 +662,15 @@ pub(super) fn draw_footer(
 }
 
 pub fn refresh_controls(area: Rect) -> Option<RefreshControls> {
-    if area.height < 3 || area.width < REFRESH_CONTROL_WIDTH + 6 {
+    if area.height < BAR_ROWS || area.width < REFRESH_CONTROL_WIDTH + 6 {
         return None;
     }
 
+    // The header line is the area's first row and runs to its right edge
+    // (no side border); one cell stays free at the edge.
     let inner_right = area.x + area.width.saturating_sub(1);
     let start_x = inner_right.saturating_sub(REFRESH_CONTROL_WIDTH);
-    let y = area.y + 1;
+    let y = area.y;
 
     Some(RefreshControls {
         minus: Rect::new(start_x + 1, y, 5, 1),

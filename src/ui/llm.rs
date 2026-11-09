@@ -1,11 +1,12 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use std::time::Instant;
 
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -15,7 +16,7 @@ use super::widgets::{
     compact_tokens, fine_bar_spans, format_sample_age, format_uptime, grouped_f64, grouped_u64,
     label_span, llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
 };
-use super::{UiState, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{UiState, BLUE, BRIGHT_GREEN, CYAN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, LlmSlotInfo, LlmStats};
 
 pub(super) fn draw_llm(
@@ -47,10 +48,7 @@ pub(super) fn draw_llm_with(
     } else {
         " LLM INFERENCE "
     };
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -302,7 +300,7 @@ pub(super) fn draw_llm_with(
     if inner.width >= 78 {
         hero.push(llm_sep());
         hero.push(label_span("PREFILL "));
-        hero.push(value_span(&live_pp, if pp_active { WHITE } else { MUTED }));
+        hero.push(value_span(&live_pp, if pp_active { BLUE } else { MUTED }));
         hero.push(llm_sep());
         hero.push(label_span("CTX "));
         if context_used.is_some() && llm.context_size > 0 {
@@ -875,7 +873,7 @@ pub(super) fn context_color(percent: f64) -> Color {
         v if v >= 97.0 => RED,
         v if v >= 90.0 => ORANGE,
         v if v >= 80.0 => YELLOW,
-        _ => ORK_GREEN,
+        _ => CYAN,
     }
 }
 
@@ -923,10 +921,7 @@ pub(super) fn draw_slots(frame: &mut Frame, area: Rect, llm: &LlmStats) {
     } else {
         " SLOTS ".to_string()
     };
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(title.clone());
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 24 || inner.height == 0 {
