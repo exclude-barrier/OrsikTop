@@ -27,6 +27,14 @@ All notable changes to OrsikTop will be documented here.
   rows ends on a complete `LABEL value` pair instead of a word cut in half.
 - Eight new regression tests: the Rust gate is now **618** (609 run + 9
   ignored).
+- **Backlog and risk register.** `docs/ENGINEERING_BACKLOG.md` records the
+  structural debt, verification gaps and compatibility risks found in a
+  full-repository review, with the evidence and the order they are closed in.
+- **Test intent in one language.** The comments and assertion messages of the
+  CFA-58 selector baseline and the CFA-90 display-width regression tests are
+  English like the rest of `src/`; the CJK and accented fixture data stays as it
+  is because it is the measured input. Test names, assertions and behavior are
+  unchanged, the gate remains **618** (609 run + 9 ignored).
 
 ## [0.5.0] - 2026-12-07
 
