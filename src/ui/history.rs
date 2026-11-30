@@ -122,14 +122,14 @@ pub(super) fn draw_llm_rate_history_column(
     }
 
     let latest = latest_history_value(history, observed_at);
-    let scale = history_max(history).max(1.0);
+    let window_max = history_max(history);
     let header = latest.map_or_else(
         || format!(" {title} —"),
         |value| {
             format!(
                 " {title} {} tok/s · max {}",
                 compact_rate(value),
-                compact_rate(scale)
+                compact_rate(window_max)
             )
         },
     );
@@ -155,7 +155,7 @@ pub(super) fn draw_llm_rate_history_column(
             graph.width as usize,
             graph.height as usize,
             color,
-            scale,
+            window_max.max(1.0),
         )),
         graph,
     );
