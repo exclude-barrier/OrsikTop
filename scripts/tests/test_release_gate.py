@@ -31,10 +31,18 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("if: ${{ needs.validate.result == 'success' &&", release_jobs["plan"])
         # `always()` must never let publication bypass a failed/skipped gate.
         self.assertIn("if: ${{ always() && needs.validate.result == 'success' &&", release_jobs["host"])
+        self.assertIn("needs: [validate]", release_jobs["attest-windows"])
+        self.assertIn("sha256sum --check orsiktop-x86_64-pc-windows-msvc.zip.sha256",
+                      release_jobs["attest-windows"])
+        self.assertIn("needs.attest-windows.result == 'success'", release_jobs["host"])
+        self.assertIn("name: windows-portable", release_jobs["host"])
         ci_jobs = jobs(ci)
         self.assertIn("msrv", ci_jobs)
         self.assertIn("cargo check --locked --all-targets", ci_jobs["msrv"])
         self.assertNotIn("continue-on-error:", ci)
+        for command in ("cargo test --all-targets --locked", "cargo build --profile dist --locked",
+                        "./scripts/package_windows.ps1", "name: windows-portable"):
+            self.assertIn(command, ci_jobs["windows"])
         for command in ("cargo fmt --all -- --check", "cargo check --all-targets --locked",
                         "cargo clippy --all-targets --locked -- -D warnings",
                         "cargo test --all-targets --locked", "cargo deny check",
@@ -55,6 +63,7 @@ class ReleaseGateTests(unittest.TestCase):
         for broken_release, broken_ci in (
             (release.replace("needs: [validate]", "needs: []"), ci),
             (release.replace("always() && needs.validate.result == 'success' &&", "always() &&"), ci),
+            (release.replace("needs.attest-windows.result == 'success'", "true"), ci),
             (release, ci.replace("cargo deny check", "echo skipped")),
             (release, ci.replace("denyWarnings: true", "denyWarnings: false")),
             (release, ci.replace("run: cargo test", "if: false\n        run: cargo test")),

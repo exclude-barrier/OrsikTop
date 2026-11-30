@@ -6,7 +6,7 @@
 [![CI](https://github.com/exclude-barrier/OrsikTop/actions/workflows/ci.yml/badge.svg)](https://github.com/exclude-barrier/OrsikTop/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
-OrsikTop brings **LLM inference, GPU telemetry, Linux system load and processes** into one terminal dashboard. Monitor llama.cpp, Strata, SGLang or vLLM endpoints alongside the machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
+OrsikTop brings **LLM inference, GPU telemetry, system load and processes** into one terminal dashboard. Monitor llama.cpp, Strata, SGLang or vLLM endpoints alongside the Linux or Windows machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
 
 ![OrsikTop dashboard during live Qwen3.8-27B inference on an NVIDIA GeForce RTX 4090](assets/orsiktop.png)
 
@@ -25,7 +25,7 @@ OrsikTop brings **LLM inference, GPU telemetry, Linux system load and processes*
 
 ## Quick start
 
-You need **Linux x86_64** for the prebuilt release and `curl` for the installer. Rust is not required. GPU readings need a working vendor driver; LLM readings need a reachable supported server. Missing telemetry does not prevent the rest of the dashboard from working.
+GPU readings need a working vendor driver and LLM readings need a reachable supported server. Missing telemetry does not prevent the rest of the dashboard from working. See [Windows installation](docs/INSTALLATION.md#windows-x64) for the portable executable and Windows quick start. The shell installer below is for Linux x86_64.
 
 **1. Install the latest release:**
 
@@ -82,7 +82,7 @@ Press `s`, move with `↑` / `↓`, then press `Enter` to select a server. The s
 
 To manage endpoints, open **`q` → SERVER LIST**: `a` adds, `e` edits and `d` removes an additional endpoint. `Enter` keeps an entry; `Enter` outside entry editing saves the whole dialog. `Esc` discards the current entry or dialog. The primary endpoint stays in the Host/IP and Port fields.
 
-Update a standalone installation with:
+Update a Linux standalone installation with:
 
 ```bash
 orsiktop update
@@ -92,11 +92,11 @@ There are no automatic background update checks. Full controls, configuration, C
 
 ## Compatibility and limits
 
-- **Platform:** Linux. Prebuilt releases target `x86_64-unknown-linux-gnu`; macOS and Windows are not supported.
+- **Platforms:** Linux x86_64 and Windows x64. The Windows build supports local llama.cpp discovery, remote endpoints, CPU/RAM/process telemetry and NVIDIA GPU telemetry through NVML. Validation on a physical Windows NVIDIA GPU is pending.
 - **Backends:** llama.cpp Prometheus `/metrics` and Strata JSON `/metrics` are detected from their responses, not merely from a reachable URL. Strata endpoints must be configured explicitly. Strata does not expose instantaneous prefill throughput; older slot schemas also lack current context occupancy.
 - **SGLang:** Configure the server URL explicitly and enable its Prometheus metrics with `--enable-metrics`. The dashboard uses the reported request counts, token counters, decode rate and context capacity. Slot-level fields depend on the backend exposing slot data.
 - **vLLM:** Configure the OpenAI-compatible server URL explicitly. The dashboard reads V1 Prometheus counters for request activity and token throughput. Live prefill requires the `local_compute` token series.
-- **GPUs:** NVIDIA uses NVML; AMD uses amdgpu sysfs/hwmon; Intel uses i915/xe sysfs/hwmon. Metrics are not identical across vendors. AMD hardware and NVIDIA MIG remain fixture-tested, not live-verified. See the [hardware support matrix](docs/HARDWARE_SUPPORT.md) and [backend compatibility reference](docs/BACKEND_VERSIONS.md).
+- **GPUs:** NVIDIA uses NVML on Linux and Windows. On Linux, AMD uses amdgpu sysfs/hwmon and Intel uses i915/xe sysfs/hwmon. Metrics vary by vendor, platform and driver. AMD hardware and NVIDIA MIG remain fixture-tested. See the [hardware support matrix](docs/HARDWARE_SUPPORT.md) and [backend compatibility reference](docs/BACKEND_VERSIONS.md).
 - **Remote servers:** LLM telemetry can come from remote endpoints. CPU, RAM, GPU and process panels describe the machine running OrsikTop, not the remote host. Remote server-to-GPU association remains unknown.
 - **Server limit:** at most 16 servers are polled. Extra configured endpoints are retained and marked **NOT MONITORED — limit reached**, not reported as offline.
 - **Terminal size:** the full dashboard needs at least **72×22** cells. A reduced layout works from **54×16**; smaller terminals show a resize notice. From **110** columns and about **40** rows the inference-first layout (LLM and throughput on top, a SLOTS panel beside the GPU) is drawn.

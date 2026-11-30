@@ -6,8 +6,8 @@ name: Release
 
 # Manual hardening: keep the default token read-only; write access is scoped to
 # the jobs that create tags or releases. Pull requests use the separate,
-# read-only `release-plan.yml` instead of this workflow. Re-apply after
-# `dist generate`.
+# read-only `release-plan.yml` instead of this workflow. Preserve this gate and
+# the portable Windows artifact steps below after `dist generate`.
 permissions:
   contents: read
 
@@ -26,6 +26,30 @@ jobs:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
+
+  attest-windows:
+    needs: [validate]
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fetch Windows archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-portable
+          path: windows-package
+
+      - name: Verify Windows checksum
+        working-directory: windows-package
+        run: sha256sum --check orsiktop-x86_64-pc-windows-msvc.zip.sha256
+
+      - name: Attest Windows archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: windows-package/orsiktop-x86_64-pc-windows-msvc.zip
 
   prepare:
     needs: [validate]
@@ -266,8 +290,8 @@ jobs:
             ${{ env.BUILD_MANIFEST_NAME }}
 
   host:
-    needs: [validate, plan, build-local-artifacts, build-global-artifacts]
-    if: ${{ always() && needs.validate.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+    needs: [validate, attest-windows, plan, build-local-artifacts, build-global-artifacts]
+    if: ${{ always() && needs.validate.result == 'success' && needs.attest-windows.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -327,6 +351,12 @@ jobs:
       # patch must be applied to that copy as well.
       - name: Verify updater checksum in release assets
         run: python3 scripts/patch_installer_updater.py artifacts
+
+      - name: Fetch Windows release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-portable
+          path: artifacts
 
       - name: Create GitHub release
         env:

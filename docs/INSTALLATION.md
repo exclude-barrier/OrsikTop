@@ -2,9 +2,22 @@
 
 [Back to README](../README.md)
 
-Prebuilt releases target Linux `x86_64-unknown-linux-gnu`. Rust is only needed for Cargo installation or source builds. GPU drivers and inference servers are separate prerequisites for their respective telemetry; OrsikTop does not install or configure them.
+The distribution targets are Linux `x86_64-unknown-linux-gnu` and Windows `x86_64-pc-windows-msvc`. Rust is only needed for Cargo installation or source builds. GPU and inference telemetry require the corresponding vendor driver and a running inference server.
 
-## Standalone release
+## Windows x64
+
+Extract `orsiktop-x86_64-pc-windows-msvc.zip` into a user-writable folder and run these commands in PowerShell from that folder. For an unreleased build, use the Windows CI artifact or [build locally](DEVELOPMENT.md#windows-x64-build).
+
+```powershell
+.\orsiktop.exe --server http://127.0.0.1:8080 diag
+.\orsiktop.exe --server http://127.0.0.1:8080
+```
+
+Use the address of your inference server and enable `/metrics` in llama.cpp. Settings are saved to `%LOCALAPPDATA%\orsiktop\config`. Close the program and replace `orsiktop.exe` to update it. To uninstall, delete the executable. Run `.\orsiktop.exe uninstall --purge` before deleting it if you also want to remove the saved settings.
+
+To verify the ZIP, compare the output of `Get-FileHash -Algorithm SHA256 .\orsiktop-x86_64-pc-windows-msvc.zip` with the first field in the matching `.zip.sha256` file. `gh attestation verify orsiktop-x86_64-pc-windows-msvc.zip --repo exclude-barrier/OrsikTop` verifies the provenance of the published ZIP.
+
+## Linux standalone release
 
 The recommended installer command is in the [Quick start](../README.md#quick-start). It installs the main executable and updater into:
 
@@ -143,7 +156,7 @@ For a custom Cargo install root, use Cargo's uninstall command with the matching
 
 ## Release integrity
 
-Standalone releases are built and published through GitHub Actions using `dist`. Each release includes the Linux archive, installer, updater, source archive and SHA-256 checksums. The generated installer verifies both the application archive and the separate `orsiktop-update` binary; `sha256.sum` also lists the updater. GitHub artifact attestations are published for release artifacts.
+GitHub Actions builds both distributions. `dist` produces the Linux archive, installer, updater, source archive and checksums. The Linux installer verifies the application archive and the separate `orsiktop-update` binary. The Windows job produces the portable ZIP and its own SHA-256 file. The release workflow verifies and attests the Windows ZIP before publication.
 
 Download the archive and its matching `.sha256` file from the same release. In the download directory, verify the archive with:
 

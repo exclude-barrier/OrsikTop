@@ -46,6 +46,12 @@ A provider abstraction existing does not by itself count as support.
 
 ## Matrix
 
+### Windows x64
+
+The Windows build uses NVIDIA NVML for device telemetry, `sysinfo` for CPU, memory and processes, and Win32 for process discovery and thread counts. Windows NVIDIA device telemetry is implemented and pending live verification on the RTX 4090. Under WDDM, per-process GPU memory is unavailable through NVML. Windows AMD and Intel GPU telemetry, CPU temperature and power, Linux load averages, and per-process DRM metrics are outside the Windows implementation. Missing values appear as `—`.
+
+### Linux
+
 | Capability | Status | Evidence | Missing / why unverified |
 | --- | --- | --- | --- |
 | NVIDIA discrete GPU | Partial | `src/providers/nvidia.rs` (NVML via `nvml-wrapper`): utilization, memory total/used/free, encoder/decoder, power, temperature, clocks, fan, PCIe link info; `sanitize()` clamps or drops non-finite values; init failure becomes an `error` string, never a fake zero; enumeration cached at construction; device resolved by UUID or PCI bus id, never a bare ordinal; fixture tests in `providers::nvidia`. **Live-verified on an RTX 4090 (test-desktop)** during active inference: GPU 97% / VRAM 23.4/24.0 GiB / 369/450 W / 64 °C / fan 58% / PCIe TX 251.5 MB/s — semantically consistent with a same-moment `nvidia-smi` (91% / 23947/24564 MiB / 63 °C / 387.98 W) | Only a GeForce RTX 4090 is live: data-center GPUs and multi-NVIDIA index selection remain untested; MIG is implemented but untested (see the NVIDIA MIG row) |
