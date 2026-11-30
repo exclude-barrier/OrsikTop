@@ -16,6 +16,7 @@ fn production_refresh_samples_process_groups_without_task_rows() {
     assert_eq!(kind.exe(), UpdateKind::Always);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn multithreaded_process_has_one_row_with_group_memory_and_thread_count() {
     use super::super::process::{collect_process_stats, process_refresh_kind};

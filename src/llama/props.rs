@@ -1,6 +1,4 @@
 //! Extracted from the former monolithic `llama.rs`. Behavior-preserving split.
-use std::path::Path;
-
 use serde_json::Value;
 
 use super::{LlmStats, MAX_MODEL_DISPLAY_CHARS};
@@ -39,9 +37,10 @@ pub(super) fn json_u64_path(value: &Value, path: &[&str]) -> Option<u64> {
 }
 
 pub(super) fn model_display_name(value: &str) -> String {
-    let name = Path::new(value)
-        .file_name()
-        .and_then(|name| name.to_str())
+    // The path belongs to the inference host, which may use different separators.
+    let name = value
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty() && *part != ".")
         .unwrap_or(value)
         .trim_end_matches(".gguf");
     crate::redact::sanitize_display_text(name, MAX_MODEL_DISPLAY_CHARS)

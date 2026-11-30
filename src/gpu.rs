@@ -26,6 +26,10 @@ use crate::system::{RealSys, Sys};
 /// get an explicit "no backend" error — never a fake reading from another
 /// vendor's API.
 pub fn new_gpu_provider(selector: GpuSelector, gpus: &[DiscoveredGpu]) -> Box<dyn GpuProvider> {
+    if cfg!(windows) && gpus.is_empty() {
+        // NVML enumerates NVIDIA devices without a DRM inventory on Windows.
+        return Box::new(NvidiaGpuProvider::new(selector));
+    }
     new_gpu_provider_with(selector, gpus, RealSys)
 }
 

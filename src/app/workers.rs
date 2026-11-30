@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use super::process::process_refresh_kind;
 use sysinfo::{ProcessesToUpdate, System};
 
-use crate::cpu::{detect_cpu_topology, CpuTopology};
+#[cfg(not(windows))]
+use crate::cpu::detect_cpu_topology;
+use crate::cpu::CpuTopology;
 use crate::cpu_sensors::CpuSensors;
 use crate::discovery::discover_gpus;
 use crate::domain::LocalServerIdentity;
@@ -21,9 +23,8 @@ use crate::drm::DrmSamplerState;
 use crate::gpu::new_gpu_provider;
 use crate::gpu_map::{nvml_compute_gpus, process_render_gpus};
 use crate::llama::LlmStats;
-use crate::providers::nvidia::{discover_mig_children, sample_process_vram};
+use crate::providers::nvidia::{discover_mig_children, init_nvml, sample_process_vram};
 use crate::system::RealSys;
-use nvml_wrapper::Nvml;
 
 use super::*;
 
@@ -85,7 +86,7 @@ pub(super) fn spawn_fast_worker(
         // Mapping generation the current `server_identity` was published with;
         // stamped into every snapshot so the app can drop stale mappings.
         let mut server_generation: u64 = 0;
-        let nvml_handle = Nvml::init().ok();
+        let nvml_handle = init_nvml().ok();
         // MIG topology is static: captured once at startup and never re-probed
         // on the process-refresh cadence (no static NVML polling in the loop).
         let mig_children = nvml_handle
@@ -200,7 +201,12 @@ pub(super) fn spawn_fast_worker(
                         .collect::<Vec<_>>();
                     let per_cpu_usage = per_cpu_usage_by_id(&per_cpu_pairs);
                     let topology = cpu_topology
-                        .get_or_insert_with(|| detect_cpu_topology(per_cpu_usage.len()))
+                        .get_or_insert_with(|| {
+                            #[cfg(windows)]
+                            return crate::cpu::windows_cpu_topology(system);
+                            #[cfg(not(windows))]
+                            detect_cpu_topology(per_cpu_usage.len())
+                        })
                         .clone();
                     system_stats = SystemStats {
                         cpu_usage: system.global_cpu_usage() as f64,

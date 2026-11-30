@@ -38,8 +38,8 @@ pub struct LlamaServerCandidate {
     /// Consumed by diagnostics (S18).
     #[allow(dead_code)]
     pub command: Option<String>,
-    /// For process candidates: the process start time (`/proc/<pid>/stat`
-    /// field 22, clock ticks since boot). `None` when it could not be read.
+    /// For process candidates: the platform-native process start time.
+    /// `None` when it could not be read.
     /// Together with the PID it forms a [`LocalServerIdentity`] that a reused
     /// PID cannot spoof.
     pub start_time: Option<u64>,
@@ -49,6 +49,10 @@ pub struct LlamaServerCandidate {
 /// endpoint, deterministically ordered (lowest port first, then endpoint
 /// string) — never by PID.
 pub fn discover_processes<S: Sys>(sys: &S) -> Vec<LlamaServerCandidate> {
+    #[cfg(windows)]
+    if sys.is_windows_host() {
+        return sort_candidates(discover_windows_processes());
+    }
     let proc_root = Path::new("/proc");
     let Some(entries) = sys.read_dir(proc_root) else {
         return Vec::new();
@@ -90,19 +94,76 @@ pub fn discover_processes<S: Sys>(sys: &S) -> Vec<LlamaServerCandidate> {
         });
     }
 
+    sort_candidates(candidates)
+}
+
+fn sort_candidates(mut candidates: Vec<LlamaServerCandidate>) -> Vec<LlamaServerCandidate> {
     // Deterministic order independent of PID: lowest port first, then the
     // endpoint string. De-duplicate endpoints that resolve to the same URL
     // (e.g. a proxy in front of the same server).
     candidates.sort_by_key(|c| (parse_port(&c.endpoint), c.endpoint.clone()));
-    let mut deduped = Vec::new();
-    let mut previous: Option<String> = None;
-    for candidate in candidates {
-        if previous.as_deref() != Some(candidate.endpoint.as_str()) {
-            previous = Some(candidate.endpoint.clone());
-            deduped.push(candidate);
-        }
+    candidates.dedup_by(|later, earlier| later.endpoint == earlier.endpoint);
+    candidates
+}
+
+#[cfg(windows)]
+fn discover_windows_processes() -> Vec<LlamaServerCandidate> {
+    use crate::windows_host::{process_ids_named, process_start_time};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let before: Vec<_> = process_ids_named(|name| windows_llama_program(name).is_some())
+        .into_iter()
+        .filter_map(|pid| Some((Pid::from_u32(pid), process_start_time(pid)?)))
+        .collect();
+    if before.is_empty() {
+        return Vec::new();
     }
-    deduped
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    let pids: Vec<_> = before.iter().map(|(pid, _)| *pid).collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_cmd(UpdateKind::Always),
+    );
+    before
+        .into_iter()
+        .filter_map(|(pid, started)| {
+            let process = system.process(pid)?;
+            let args: Vec<_> = process
+                .cmd()
+                .iter()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect();
+            let launcher = windows_llama_program(&process.name().to_string_lossy())?;
+            if launcher == "llama" && !args.get(1).is_some_and(|arg| arg == "serve") {
+                return None;
+            }
+            if args.is_empty() || process_start_time(pid.as_u32()) != Some(started) {
+                return None;
+            }
+            Some(LlamaServerCandidate {
+                endpoint: endpoint_from_args(&args)?,
+                source: ServerSource::Process { pid: pid.as_u32() },
+                command: Some(args.join(" ")),
+                start_time: Some(started),
+            })
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn windows_llama_program(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("llama-server.exe") {
+        Some("llama-server")
+    } else if name.eq_ignore_ascii_case("llama.exe") {
+        Some("llama")
+    } else {
+        None
+    }
 }
 
 /// All candidate endpoints in display order: discovered servers first (when
@@ -182,6 +243,10 @@ pub fn selected_endpoint_server(
 /// Read a process's start time (`/proc/<pid>/stat` field 22, clock ticks
 /// since boot). `None` when the file is missing/unreadable or malformed.
 pub fn read_process_start_time<S: Sys>(sys: &S, pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    if sys.is_windows_host() {
+        return crate::windows_host::process_start_time(pid);
+    }
     // `comm` inside stat is arbitrary bytes; read lossily so a valid process
     // keeps its start time (and therefore its PID-reuse-safe identity).
     let stat = sys.read_to_string_lossy(&Path::new("/proc").join(pid.to_string()).join("stat"))?;

@@ -267,7 +267,6 @@ fn spawn_accept(
 }
 
 fn serve_connection(mut stream: TcpStream, shared: &MockShared) {
-    let _ = stream.set_nonblocking(false);
     let Some(path) = read_request_path(&mut stream) else {
         return;
     };
@@ -310,7 +309,9 @@ fn serve_connection(mut stream: TcpStream, shared: &MockShared) {
         }
         Behavior::MissingTelemetry => {
             if path.contains("/props") {
-                write_response(&mut stream, 200, "application/json", "{}");
+                // An absent endpoint is retryable. A successful empty object
+                // would be cached for 30 s, beyond this test's recovery window.
+                write_response(&mut stream, 404, "text/plain", "not found");
             } else if path.contains("/metrics") {
                 write_response(
                     &mut stream,

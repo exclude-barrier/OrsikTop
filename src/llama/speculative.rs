@@ -79,6 +79,9 @@ pub(super) fn is_loopback_host(host: &str) -> bool {
 }
 
 pub(super) fn local_speculative_process_config(base: &str) -> Option<LocalSpeculativeConfig> {
+    if cfg!(windows) {
+        return None;
+    }
     let url = reqwest::Url::parse(base).ok()?;
     let host = url.host_str()?;
     if !is_loopback_host(host) {

@@ -5,7 +5,6 @@
 //! snapshot delivery stay in `app::spawn_fast_worker`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -138,6 +137,8 @@ pub(crate) fn collect_process_stats(
     drm: &mut DrmSamplerState,
 ) -> Vec<ProcessStats> {
     let now = Instant::now();
+    #[cfg(windows)]
+    let thread_counts = crate::windows_host::process_thread_counts();
     let mut stats = Vec::with_capacity(system.processes().len());
     let mut live = Vec::new();
     for (pid, process) in system.processes().iter() {
@@ -151,16 +152,19 @@ pub(crate) fn collect_process_stats(
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| program.clone());
 
-        let (program, command, threads) = refresh_process_metadata(
-            cache,
-            identity,
-            &program,
-            &command,
-            read_process_thread_count,
-        );
+        #[cfg(windows)]
+        let read_threads = |pid| thread_counts.get(&pid).copied();
+        #[cfg(not(windows))]
+        let read_threads = read_process_thread_count;
+        let (program, command, threads) =
+            refresh_process_metadata(cache, identity, &program, &command, read_threads);
 
         // S8: per-device GPU usage from the process's DRM fdinfo entries.
-        let gpu = sample_process_gpus(&RealSys, now, identity, drm);
+        let gpu = if cfg!(windows) {
+            Vec::new()
+        } else {
+            sample_process_gpus(&RealSys, now, identity, drm)
+        };
 
         stats.push(ProcessStats {
             pid: identity.pid,
@@ -178,8 +182,9 @@ pub(crate) fn collect_process_stats(
     stats
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn read_process_thread_count(pid: u32) -> Option<usize> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let status = RealSys.read_to_string(&PathBuf::from(format!("/proc/{pid}/status")))?;
     status.lines().find_map(|line| {
         let value = line.strip_prefix("Threads:")?;
         value.trim().parse().ok()
@@ -193,7 +198,7 @@ pub(crate) struct CpuTimes {
 }
 
 pub(crate) fn read_cpu_times() -> Option<CpuTimes> {
-    let text = fs::read_to_string("/proc/stat").ok()?;
+    let text = RealSys.read_to_string(std::path::Path::new("/proc/stat"))?;
     parse_cpu_times(&text)
 }
 
@@ -226,7 +231,7 @@ pub(crate) fn io_wait_percent(previous: CpuTimes, current: CpuTimes) -> Option<f
 }
 
 pub(crate) fn read_load_average() -> Option<(f64, f64, f64)> {
-    let text = fs::read_to_string("/proc/loadavg").ok()?;
+    let text = RealSys.read_to_string(std::path::Path::new("/proc/loadavg"))?;
     let mut fields = text.split_whitespace();
     Some((
         fields.next()?.parse().ok()?,
