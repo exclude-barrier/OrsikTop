@@ -40,6 +40,11 @@ All notable changes to OrsikTop will be documented here.
   is because it is the measured input. Test names, assertions and behavior are
   unchanged by the comment and assertion-message edits.
 
+### Fixed
+
+- The dashboard header follows the selected server's address when switching
+  between inference servers.
+
 ### Security
 
 - Updated `url` to 2.5.9, `quinn-udp` to 0.5.16 and `rustix` to 1.1.6 for RUSTSEC-2026-0592, RUSTSEC-2026-0538 and RUSTSEC-2026-0486.

@@ -194,9 +194,8 @@ pub fn run(
     let mut mapping_generation: u64 = 0;
 
     // Multi-server registry: the full endpoint set to monitor, keyed by stable
-    // identity, in a deterministic display order. `resolved` above describes
-    // the primary local server (endpoint/auto label); the GPU association
-    // follows the *selected* server's verified local process identity.
+    // identity, in a deterministic display order. `resolved` describes the
+    // primary endpoint. The dashboard follows the selected server.
     let mut server_list = servers.monitored;
     // Endpoints past the cap: shown as "limit reached", never polled.
     let mut overflow: Vec<ServerSpec> = servers.overflow;
@@ -290,6 +289,12 @@ pub fn run(
         }
 
         if scheduler.should_paint(Instant::now()) {
+            let endpoint = endpoints.get(&selected).unwrap_or(&resolved.endpoint);
+            let auto = if endpoint == &resolved.endpoint {
+                resolved.auto
+            } else {
+                selected_identity_of(&server_list, &selected).is_some()
+            };
             terminal.draw(|frame| {
                 ui::draw(
                     frame,
@@ -301,9 +306,9 @@ pub fn run(
                     &snapshot.selected_server,
                     &overflow,
                     &mut ui_state,
-                    &resolved.endpoint,
+                    endpoint,
                     refresh_ms,
-                    resolved.auto,
+                    auto,
                 )
             })?;
         }

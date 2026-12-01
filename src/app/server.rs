@@ -175,6 +175,7 @@ pub(crate) fn sync_server_set(
         ui_state.retain_llm_histories(&live_keys);
         if !endpoints.contains_key(selected) {
             *selected = order.first().cloned().unwrap_or_default();
+            snapshot.selected_server.clone_from(selected);
             snapshot.llm = registry.get(selected).cloned().unwrap_or_default();
             ui_state.select_llm_history(selected);
         }
