@@ -11,6 +11,8 @@ Code und Fixtures am genannten HEAD — nicht die Herstellerprosa.
 **Stand-Hinweis:** Evidenzdokument am Stand `e9600d6` (v0.4.0). Die drei
 F2-Aussagen in §4, §6 und §8 wurden nachträglich auf den CFA-86-Stand
 (v0.4.1) aktualisiert; dort ist jeweils der CFA-86-Hinweis zu lesen.
+SGLang und vLLM (seit v0.5.0) sind in §1 ergänzt; ihre Live-Evidenz vom
+2026-12-07 steht in §7 und §8.
 
 Zitierweise: Funktionsnamen sind der stabile Schlüssel; die `file:line`
 verschieben sich mit dem Baum und sind nur Wegweiser. Jede Aussage ist in der
@@ -38,6 +40,14 @@ erkannt**, nie angenommen. Die Erkennung liest den tatsächlichen
 | llama.cpp | Prometheus-Text (`# TYPE` / `name value`) | Alles, was nicht als JSON beginnt, ist Prometheus; als llama.cpp gilt es nur, wenn mindestens ein Sample `llamacpp` im Namen trägt | `llama.cpp` |
 | Strata | JSON-Objekt (`{…}`) | `is_strata_metrics`: `totals` ist ein Objekt **und** mindestens eine Markergruppe (`engine`, `live`, `requests_kept`, `hardware`, `hardware_static`, `conversation_cache`) ist vorhanden | `Strata` |
 | — | JSON, aber kein Strata-Objekt / fremdes Prometheus | nicht erkannt | `—` (Unknown) |
+
+**Seit v0.5.0** kommen zwei Prometheus-Backends hinzu, die **nur explizit
+konfiguriert** werden (keine Auto-Discovery):
+
+| Backend | Wire-Format | Voraussetzung | Anzeige |
+| --- | --- | --- | --- |
+| SGLang | Prometheus-Text | Server mit `--enable-metrics` | `SGLang` |
+| vLLM (V1) | Prometheus-Text (pro Engine) | OpenAI-kompatibler Server; Live-Prefill braucht die `local_compute`-Token-Serie | `vLLM` |
 
 Anker:
 
@@ -314,7 +324,26 @@ In-Process-Fake-Server: `sample_reads_strata_json_metrics_end_to_end`
   Commit-Text `0629648`) — Totals completion-batched, `live.tok_s` als
   Fensterrate.
 
+**Live-Lauf 2026-12-07 (cf-desktop):** OrsikTop `2f874d5` (v0.5.0) plus
+PR #138 (`0fd5d4e`). i9-12900K, RTX 4090 (Treiber 610.88), Windows 11 +
+WSL2 3.0.5, Ubuntu 24.04; alle Backends liefen in WSL2.
+
+| Backend | Version / Aufruf | Live korrekt | Fehlt (`—`) |
+| --- | --- | --- | --- |
+| vLLM | **0.34.0** (torch 2.14, cu130): `vllm serve Qwen/Qwen2.5-0.5B-Instruct --port 8000 --max-model-len 4096 --gpu-memory-utilization 0.5` | RUN, WAIT, TOTAL, CACHE, DECODE/PREFILL (aus Zählerdifferenzen) | CTX, SLOTS, AVG, REQUEST |
+| SGLang | **1.0.0**: `--enable-metrics --mem-fraction-static 0.5` | RUN, WAIT, TOTAL, CACHE, DECODE (`gen_throughput`), Kontext-Kapazität | CTX-Füllstand, SLOTS, AVG, REQUEST |
+| llama.cpp | Build **`8b8662c`** (CUDA 13.0, sm_89), Qwen4-35B-A3B Q4 GGUF: `-ngl 99 --n-cpu-moe 6 -c 32768 -np 4 -fa on --metrics --slots` | alle Felder inkl. SLOTS und CTX pro Slot; 89 tok/s Einzelstream, ~200 tok/s bei 4 Slots, 20,4/24 GB VRAM | — |
+
 ## 8. Offene Punkte und Grenzen
+
+- **SGLang/vLLM:** live verifiziert nur SGLang `1.0.0` und vLLM `0.34.0`
+  unter WSL2 (§7). Beide liefern kein Slot-Schema; CTX, SLOTS, AVG und
+  REQUEST bleiben `—`.
+- **SGLang DECODE im Leerlauf** zeigt `—` statt `0.0`, weil der Server dann
+  kein `gen_throughput`-Sample meldet.
+- **SGLang unter WSL2** braucht `CUDA_HOME=/usr/local/cuda-13.0` und `ninja`
+  im `PATH`, sonst bricht der FlashInfer-JIT beim Start ab (Server-Setup,
+  kein OrsikTop-Problem).
 
 - **Nur Strata `0.1.40` ist live-verifiziert.** Das neuere `/slots` mit
   `n_prompt_tokens` ist als `slots_strata_new.json` erfasst, aber **nicht**
