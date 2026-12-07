@@ -405,16 +405,22 @@ impl LlamaMonitor {
         stats
     }
 
-    pub(super) fn sglang_prefill_rate(&mut self, tokens: Option<f64>, now: Instant) -> Option<f64> {
+    pub(super) fn sglang_prefill_rate(
+        &mut self,
+        counters: crate::sglang::PrefillCounters,
+        now: Instant,
+    ) -> Option<f64> {
         let history = &mut self.sglang_prefill;
-        let Some(tokens) = tokens else {
+        if counters.is_empty() {
             history.clear();
             return None;
-        };
-        if history
-            .back()
-            .is_some_and(|(_, previous)| tokens < *previous)
-        {
+        }
+        if history.back().is_some_and(|(_, previous)| {
+            counters.len() != previous.len()
+                || counters
+                    .iter()
+                    .any(|(series, value)| previous.get(series).is_none_or(|old| value < old))
+        }) {
             history.clear();
         }
         // Keep the sample immediately before the window, including when
@@ -428,9 +434,15 @@ impl LlamaMonitor {
         }
         let rate = history.front().and_then(|(at, previous)| {
             let seconds = now.duration_since(*at).as_secs_f64();
-            (seconds > 0.0).then(|| (tokens - previous) / seconds)
+            let delta = counters
+                .iter()
+                .map(|(series, value)| value - previous[series])
+                .sum::<f64>();
+            (seconds > 0.0 && delta.is_finite())
+                .then(|| delta / seconds)
+                .filter(|rate| rate.is_finite())
         });
-        history.push_back((now, tokens));
+        history.push_back((now, counters));
         rate
     }
 

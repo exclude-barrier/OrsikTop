@@ -1255,7 +1255,10 @@ llamacpp:spec_decode_num_drafts_total 7
     assert_eq!(active.prompt_cached_total, Some(25.0));
     assert_eq!(active.prompt_tps, None);
     assert_eq!(
-        monitor.sglang_prefill.back().map(|(_, tokens)| *tokens),
+        monitor
+            .sglang_prefill
+            .back()
+            .and_then(|(_, counters)| counters.values().next().copied()),
         Some(30.0)
     );
     assert_eq!(active.context_size, 524_288);
@@ -1278,13 +1281,26 @@ fn sglang_prefill_window_handles_slow_polls_resets_and_missing_counters() {
     let start = Instant::now();
     let at = |seconds| start + Duration::from_secs(seconds);
 
-    assert_eq!(monitor.sglang_prefill_rate(Some(100.0), at(0)), None);
-    assert_eq!(monitor.sglang_prefill_rate(Some(180.0), at(8)), Some(10.0));
-    assert_eq!(monitor.sglang_prefill_rate(Some(200.0), at(10)), Some(10.0));
-    assert_eq!(monitor.sglang_prefill_rate(Some(5.0), at(11)), None);
-    assert_eq!(monitor.sglang_prefill_rate(Some(30.0), at(12)), Some(25.0));
-    assert_eq!(monitor.sglang_prefill_rate(None, at(13)), None);
-    assert_eq!(monitor.sglang_prefill_rate(Some(300.0), at(14)), None);
+    let series = |value| [(Vec::new(), value)].into_iter().collect();
+    assert_eq!(monitor.sglang_prefill_rate(series(100.0), at(0)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(180.0), at(8)),
+        Some(10.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(200.0), at(10)),
+        Some(10.0)
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(5.0), at(11)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(30.0), at(12)),
+        Some(25.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(Default::default(), at(13)),
+        None
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(300.0), at(14)), None);
 }
 
 #[test]
@@ -1338,4 +1354,34 @@ vllm:generation_tokens_total{{{labels}}} {generated}
     assert_eq!(reset.generation_tps, None);
     assert!(reset.prompt_tps.is_some());
     assert!(monitor.sample().generation_tps.is_some());
+}
+
+#[test]
+fn sglang_prefill_detects_a_rank_reset_hidden_by_the_total() {
+    fn parse(body: &str) -> crate::sglang::PrefillCounters {
+        parse_metrics_body(body).sglang.unwrap().prefill_tokens
+    }
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    for (second, rank0, rank1, want) in [
+        (0, 100, 200, None),
+        (1, 120, 230, Some(50.0)),
+        (2, 1, 500, None),
+        (3, 10, 510, Some(19.0)),
+    ] {
+        let counters = parse(&format!(
+            "sglang:prefill_effective_tokens_total{{mode=\"input\",dp_rank=\"0\"}} {rank0}\n\
+             sglang:prefill_effective_tokens_total{{dp_rank=\"1\",mode=\"input\"}} {rank1}"
+        ));
+        assert_eq!(
+            monitor.sglang_prefill_rate(counters, start + Duration::from_secs(second)),
+            want
+        );
+    }
+    let single_rank =
+        parse("sglang:prefill_effective_tokens_total{dp_rank=\"0\",mode=\"input\"} 11");
+    assert_eq!(
+        monitor.sglang_prefill_rate(single_rank, start + Duration::from_secs(4)),
+        None
+    );
 }

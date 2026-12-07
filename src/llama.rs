@@ -16,7 +16,7 @@ use metrics::{
     average_over_seconds, counter_delta_opt, counter_rate, parse_metrics_body, pick_metric_opt,
 };
 use prometheus::parse_prometheus;
-pub(crate) use prometheus::{metric_label, MetricSample};
+pub(crate) use prometheus::{metric_label, metric_series, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
 use slots::{apply_slots_json, choose_live_throughput, slot_delta_tps};
 use speculative::{
@@ -284,7 +284,7 @@ pub struct LlamaMonitor {
     /// counter advances at chunk completion, so a single-sample delta is a
     /// spike or a zero; a short window reports the rate the server actually
     /// sustains. Cleared with the counter baseline on a format change.
-    sglang_prefill: std::collections::VecDeque<(Instant, f64)>,
+    sglang_prefill: std::collections::VecDeque<(Instant, crate::sglang::PrefillCounters)>,
     previous_slots: PreviousSlotCounters,
     props: CachedProps,
     last_spec_acceptance_pct: Option<f64>,

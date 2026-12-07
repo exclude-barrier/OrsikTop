@@ -1,14 +1,18 @@
 //! Maps SGLang Prometheus metrics to the monitor's shared telemetry fields.
 
-use crate::llama::{metric_label, MetricSample};
+use std::collections::BTreeMap;
+
+use crate::llama::{metric_label, metric_series, MetricSample};
 
 const PREFIX: &str = "sglang:";
+
+pub(crate) type PrefillCounters = BTreeMap<Vec<(String, String)>, f64>;
 
 #[derive(Default)]
 pub(crate) struct SglangMetrics {
     pub model: Option<String>,
     pub context_capacity: Option<u64>,
-    pub prefill_tokens: Option<f64>,
+    pub prefill_tokens: PrefillCounters,
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
 }
@@ -27,6 +31,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut sglang = SglangMetrics::default();
     let mut models = std::collections::BTreeSet::new();
     let mut capacities = std::collections::BTreeSet::new();
+    let mut prefill_valid = true;
     let mut canonical: Vec<MetricSample> = Vec::new();
     for sample in samples
         .iter()
@@ -60,7 +65,12 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             }
             "sglang:prefill_effective_tokens_total" => {
                 if metric_label(sample, "mode").as_deref() == Some("input") {
-                    add(&mut sglang.prefill_tokens, sample.value);
+                    if let Some(series) = metric_series(sample) {
+                        prefill_valid &=
+                            sglang.prefill_tokens.insert(series, sample.value).is_none();
+                    } else {
+                        prefill_valid = false;
+                    }
                 }
                 continue;
             }
@@ -99,7 +109,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     } else {
         None
     };
-    sglang.prefill_tokens = sglang.prefill_tokens.filter(|value| value.is_finite());
+    if !prefill_valid {
+        sglang.prefill_tokens.clear();
+    }
     sglang.decode_tps = sglang.decode_tps.filter(|value| value.is_finite());
     canonical.retain(|sample| sample.value.is_finite());
     *samples = canonical;
