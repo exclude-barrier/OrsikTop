@@ -4,6 +4,11 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Restyle the dashboard: neutral dark background, rounded panel frames, one accent color per panel (GPU violet, LLM cyan, system amber, processes slate) and green/yellow/red reserved for states.
+- `q` now quits and `Esc` opens settings; `Esc` still closes any open dialog first.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

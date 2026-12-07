@@ -107,19 +107,25 @@ const PROCESS_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 /// token-bearing URLs, short enough to keep the draft line bounded).
 const MAX_SERVER_DRAFT_CHARS: usize = 1024;
 
-const BG_BLACK: Color = Color::Rgb(0, 0, 0);
-const BAR_EMPTY: Color = Color::Rgb(48, 52, 48);
-const ORK_GREEN: Color = Color::Rgb(105, 210, 70);
-const BRIGHT_GREEN: Color = Color::Rgb(150, 235, 95);
-const DIM_GREEN: Color = Color::Rgb(70, 135, 60);
-const INNER_GREEN: Color = Color::Rgb(42, 83, 48);
-const MUTED: Color = Color::Rgb(145, 150, 145);
-const YELLOW: Color = Color::Rgb(220, 205, 75);
-const ORANGE: Color = Color::Rgb(230, 145, 60);
-const RED: Color = Color::Rgb(235, 75, 75);
-const CYAN: Color = Color::Rgb(70, 195, 220);
-const WHITE: Color = Color::Rgb(225, 225, 225);
-const PROCESS_SELECTED_BG: Color = Color::Rgb(24, 54, 24);
+// Palette: neutral dark base, one accent per panel, and green/yellow/red kept
+// for states only (online, warnings, errors).
+const BG_BLACK: Color = Color::Rgb(13, 17, 23);
+const BAR_EMPTY: Color = Color::Rgb(48, 54, 61);
+const ORK_GREEN: Color = Color::Rgb(63, 185, 80);
+const BRIGHT_GREEN: Color = Color::Rgb(86, 211, 100);
+const BORDER: Color = Color::Rgb(48, 54, 61);
+const INNER: Color = Color::Rgb(38, 44, 54);
+const MUTED: Color = Color::Rgb(125, 133, 144);
+const YELLOW: Color = Color::Rgb(227, 179, 65);
+const ORANGE: Color = Color::Rgb(219, 109, 40);
+const RED: Color = Color::Rgb(248, 81, 73);
+const CYAN: Color = Color::Rgb(86, 212, 221);
+const WHITE: Color = Color::Rgb(230, 237, 243);
+const GPU_ACCENT: Color = Color::Rgb(179, 146, 240);
+const LLM_ACCENT: Color = CYAN;
+const SYS_ACCENT: Color = Color::Rgb(240, 183, 94);
+const PROC_ACCENT: Color = Color::Rgb(143, 163, 191);
+const PROCESS_SELECTED_BG: Color = Color::Rgb(31, 42, 55);
 
 pub struct UiState {
     gpu_history: VecDeque<TimedSample>,

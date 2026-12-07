@@ -77,9 +77,10 @@ fn core_usage_glyph_uses_heatmap_levels() {
 #[test]
 fn core_usage_color_uses_non_red_load_scale() {
     assert_eq!(core_usage_color(0.0), BAR_EMPTY);
-    assert_eq!(core_usage_color(2.0), DIM_GREEN);
-    assert_eq!(core_usage_color(25.0), ORK_GREEN);
-    assert_eq!(core_usage_color(50.0), BRIGHT_GREEN);
+    assert_ne!(core_usage_color(2.0), BAR_EMPTY);
+    assert_ne!(core_usage_color(2.0), SYS_ACCENT);
+    assert_eq!(core_usage_color(25.0), SYS_ACCENT);
+    assert_eq!(core_usage_color(50.0), SYS_ACCENT);
     assert_eq!(core_usage_color(75.0), YELLOW);
     assert_eq!(core_usage_color(90.0), ORANGE);
     assert_eq!(core_usage_color(100.0), ORANGE);
@@ -375,7 +376,7 @@ fn compact_hint_fits_at_the_hard_floor_with_a_five_digit_refresh() {
         "refresh interval missing:\n{text}"
     );
     assert!(
-        text.contains("esc quit"),
+        text.contains("q quit"),
         "quit hint must still fit at 54 wide:\n{text}"
     );
 }
@@ -489,7 +490,7 @@ fn settings_popup_fits_small_terminals_with_a_long_server_list() {
             "{width}x{height}:\n{screen}"
         );
         assert!(
-            rows.iter().filter(|row| row.contains('└')).count() == 1,
+            rows.iter().filter(|row| row.contains('╰')).count() == 1,
             "bottom border must be drawn once at {width}x{height}:\n{screen}"
         );
     }
@@ -573,8 +574,10 @@ fn fine_bar_has_subcell_resolution() {
 
 #[test]
 fn bar_gradients_use_expected_endpoints() {
-    assert_eq!(bar_gradient_color("GPU", 100.0, WHITE), ORK_GREEN);
-    assert_eq!(bar_gradient_color("VRAM", 90.0, WHITE), CYAN);
+    assert_eq!(bar_gradient_color("GPU", 100.0, WHITE), GPU_ACCENT);
+    assert_eq!(bar_gradient_color("CPU", 100.0, WHITE), SYS_ACCENT);
+    assert_eq!(bar_gradient_color("VRAM", 90.0, WHITE), GPU_ACCENT);
+    assert_eq!(bar_gradient_color("CTX", 65.0, WHITE), LLM_ACCENT);
     assert_eq!(bar_gradient_color("VRAM", 100.0, WHITE), RED);
     assert_eq!(bar_gradient_color("PWR", 100.0, WHITE), RED);
     assert_eq!(bar_gradient_color("CTX", 100.0, WHITE), RED);
@@ -1323,4 +1326,33 @@ fn gpu_io_shows_positive_pcie_traffic_below_one_percent() {
     gpu.pcie_rx_mb_s = Some(56.5);
     gpu.pcie_link_width = None;
     assert!(!render_gpu_panel(&gpu, 150, 6).contains("<1%"));
+}
+
+#[test]
+fn server_strip_shows_each_server_state_and_collapses_overflow() {
+    use crate::domain::ActivityPhase;
+    use crate::ui::draw::server_strip_line;
+    use crate::ui::tests::summary;
+    let mut busy = summary("qwen", true, true, 1, 4);
+    busy.phase = Some(ActivityPhase::Generating);
+    busy.generation_tps = Some(42.7);
+    let mut stale = summary("gemma", true, true, 0, 1);
+    stale.reconnecting = true;
+    let offline = summary("remote", false, false, 0, 0);
+    let servers = vec![busy, stale, offline];
+
+    let text = |line: ratatui::text::Line<'_>| {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    };
+    let wide = text(server_strip_line(&servers, "qwen", 0, 160));
+    assert!(wide.contains("1 qwen 42.7 t/s"), "{wide}");
+    assert!(wide.contains("2 gemma stale"), "{wide}");
+    assert!(wide.contains("3 remote offline"), "{wide}");
+
+    let narrow = text(server_strip_line(&servers, "qwen", 0, 60));
+    assert!(narrow.contains("+2 more (1 offline)"), "{narrow}");
+    assert!(narrow.chars().count() <= 60, "{narrow}");
 }

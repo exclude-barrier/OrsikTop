@@ -12,10 +12,11 @@ use ratatui::{
     Frame,
 };
 
+use super::widgets::panel_block;
 use super::widgets::{clamp_percent, compact_rate, fit_cell};
 use super::{
-    LlmHistory, TimedSample, UiState, CYAN, DIM_GREEN, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
-    INNER_GREEN, MUTED, ORK_GREEN, WHITE,
+    LlmHistory, TimedSample, UiState, GPU_ACCENT, HISTORY_MAX_SAMPLES, HISTORY_WINDOW, INNER,
+    LLM_ACCENT, MUTED, PROC_ACCENT, SYS_ACCENT, WHITE,
 };
 use crate::domain::LlmStats;
 
@@ -57,7 +58,7 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "PREFILL",
         &state.llm_history.prefill,
         state.llm_history.last_observed_at,
-        CYAN,
+        LLM_ACCENT,
         true,
     );
     draw_llm_rate_history_column(
@@ -66,7 +67,7 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "DECODE",
         &state.llm_history.decode,
         state.llm_history.last_observed_at,
-        ORK_GREEN,
+        LLM_ACCENT,
         false,
     );
 }
@@ -86,7 +87,7 @@ pub(super) fn draw_llm_rate_history_column(
         } else {
             Borders::NONE
         })
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(INNER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 8 || inner.height < 2 {
@@ -140,10 +141,7 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
 }
 
 pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
-    let block = Block::default()
-        .title(" HISTORY · 60 s ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = panel_block(" HISTORY · 60 s ", PROC_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -181,7 +179,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "GPU",
             &state.gpu_history,
             state.last_host_sample_at,
-            ORK_GREEN,
+            GPU_ACCENT,
             true,
             true,
         );
@@ -191,7 +189,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "VRAM",
             &state.vram_history,
             state.last_host_sample_at,
-            CYAN,
+            GPU_ACCENT,
             true,
             true,
         );
@@ -201,7 +199,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "DECODE",
             &state.llm_history.decode,
             state.llm_history.last_observed_at,
-            ORK_GREEN,
+            LLM_ACCENT,
             false,
             true,
         );
@@ -211,7 +209,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "CPU",
             &state.cpu_history,
             state.last_host_sample_at,
-            ORK_GREEN,
+            SYS_ACCENT,
             true,
             false,
         );
@@ -221,7 +219,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "RAM",
             &state.ram_history,
             state.last_host_sample_at,
-            CYAN,
+            SYS_ACCENT,
             true,
             false,
         );
@@ -259,7 +257,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
         "GPU",
         &state.gpu_history,
         state.last_host_sample_at,
-        ORK_GREEN,
+        GPU_ACCENT,
         true,
         true,
     );
@@ -269,7 +267,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
         "VRAM",
         &state.vram_history,
         state.last_host_sample_at,
-        CYAN,
+        GPU_ACCENT,
         false,
         true,
     );
@@ -279,7 +277,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
         "CPU",
         &state.cpu_history,
         state.last_host_sample_at,
-        ORK_GREEN,
+        SYS_ACCENT,
         true,
         false,
     );
@@ -289,7 +287,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
         "RAM",
         &state.ram_history,
         state.last_host_sample_at,
-        CYAN,
+        SYS_ACCENT,
         false,
         false,
     );
@@ -314,7 +312,7 @@ pub(super) fn draw_history_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(INNER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -374,7 +372,7 @@ pub(super) fn draw_history_rate_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(INNER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height < 2 {

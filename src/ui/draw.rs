@@ -5,16 +5,18 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Paragraph},
     Frame,
 };
 
+use super::widgets::{compact_rate, panel_block, plain_block};
 use super::{
     button_span, compact_endpoint, draw_gpu, draw_help_popup, draw_history, draw_llm,
     draw_processes, draw_server_selector, draw_settings_popup, draw_system, enc_dec_idle, fit_cell,
     friendly_llm_error, llm_link_status, load_average_text, metrics_unavailable_reason,
     system_panel_height, GpuMapping, GpuStats, LlmStats, ProcessStats, ServerSummary, SystemStats,
-    UiState, BG_BLACK, CYAN, DIM_GREEN, MUTED, ORK_GREEN, WHITE, YELLOW,
+    UiState, BG_BLACK, BORDER, CYAN, LLM_ACCENT, MUTED, ORK_GREEN, PROCESS_SELECTED_BG, RED, WHITE,
+    YELLOW,
 };
 
 const REFRESH_CONTROL_WIDTH: u16 = 22;
@@ -87,14 +89,18 @@ pub fn draw(
     let system_height = system_panel_height(system);
     let middle_height = llm_height.max(system_height);
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
-    let history_required = 3 + gpu_height + middle_height + 5 + 3;
+    // With more than one monitored server the header grows a second line: a
+    // strip with every server's state, so a busy or offline backend is visible
+    // without opening the selector.
+    let header_height = if servers.len() > 1 { 4 } else { 3 };
+    let history_required = header_height + gpu_height + middle_height + 5 + 3;
     let show_history = area.height >= history_required;
 
     let rows = if show_history {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(header_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(5),
@@ -105,7 +111,7 @@ pub fn draw(
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(header_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(0),
@@ -182,10 +188,7 @@ fn draw_compact(
     servers: &[ServerSummary],
     selected_server: &str,
 ) {
-    let block = Block::default()
-        .title(" OrsikTop · compact ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = panel_block(" OrsikTop · compact ", LLM_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -200,7 +203,7 @@ fn draw_compact(
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("· ", Style::default().fg(DIM_GREEN)),
+        Span::styled("· ", Style::default().fg(BORDER)),
         Span::styled(compact_endpoint(server), Style::default().fg(MUTED)),
     ];
     if server_auto {
@@ -269,7 +272,7 @@ fn draw_compact(
     // Keep this short enough to survive the 52-column inner width of the
     // 54-wide hard floor even with a 5-digit refresh interval.
     lines.push(Line::from(Span::styled(
-        format!(" {refresh_ms}ms · h help · q settings · esc quit"),
+        format!(" {refresh_ms}ms · h help · esc settings · q quit"),
         Style::default().fg(MUTED),
     )));
 
@@ -300,12 +303,7 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Paragraph::new("OrsikTop needs at least 54x16 terminal cells")
             .style(Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD))
-            .block(
-                Block::default()
-                    .title(" OrsikTop ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(DIM_GREEN)),
-            ),
+            .block(panel_block(" OrsikTop ", LLM_ACCENT)),
         area,
     );
 }
@@ -323,9 +321,7 @@ fn draw_header(
     selected_server: &str,
     overflow_count: usize,
 ) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = plain_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -344,18 +340,14 @@ fn draw_header(
 
         let mut spans = vec![
             Span::styled(
-                " OrsikTop ",
-                Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD),
+                " ◆ OrsikTop ",
+                Style::default()
+                    .fg(BG_BLACK)
+                    .bg(LLM_ACCENT)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("· ", Style::default().fg(DIM_GREEN)),
+            Span::raw("  "),
         ];
-
-        if left_width >= 78 {
-            spans.push(Span::styled(
-                "btop for local LLM Orks   ",
-                Style::default().fg(WHITE),
-            ));
-        }
 
         spans.extend([
             Span::styled(status, status_style),
@@ -386,6 +378,18 @@ fn draw_header(
         frame.render_widget(
             Paragraph::new(Line::from(spans)),
             Rect::new(inner.x, inner.y, left_width, 1),
+        );
+    }
+
+    if inner.height >= 2 && servers.len() > 1 {
+        frame.render_widget(
+            Paragraph::new(server_strip_line(
+                servers,
+                selected_server,
+                overflow_count,
+                inner.width as usize,
+            )),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
         );
     }
 
@@ -452,7 +456,7 @@ pub(super) fn footer_status(llm: &LlmStats, gpu: &GpuStats) -> String {
     } else if !gpu.error.is_empty() {
         format!("GPU · {}", gpu.error)
     } else {
-        "READY · MORE POWER, HAPPIER ORKS".to_string()
+        "● all telemetry live".to_string()
     }
 }
 
@@ -475,9 +479,7 @@ pub(super) fn draw_footer(
         ORK_GREEN
     };
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = plain_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -487,18 +489,19 @@ pub(super) fn draw_footer(
             fit_cell(&state.process_search_query, 30)
         )
     } else if inner.width >= 110 {
-        " [esc] quit  [h] help  [s] servers  [q] settings  [-/+] refresh  [/] search  [dbl] pin "
+        " [q] quit  [h] help  [s] servers  [esc] settings  [-/+] refresh  [/] search  [dbl] pin "
             .to_string()
     } else {
-        " [esc] quit  [h] help  [q] settings  [/] search  [dbl] pin ".to_string()
+        " [q] quit  [h] help  [esc] settings  [/] search  [dbl] pin ".to_string()
     };
     let help_width = help.chars().count() as u16;
+    let help_line = if state.process_search_open {
+        Line::from(Span::styled(help, Style::default().fg(LLM_ACCENT)))
+    } else {
+        key_hint_line(&help)
+    };
     frame.render_widget(
-        Paragraph::new(help).style(Style::default().fg(if state.process_search_open {
-            CYAN
-        } else {
-            MUTED
-        })),
+        Paragraph::new(help_line),
         Rect::new(inner.x, inner.y, inner.width.min(help_width), 1),
     );
 
@@ -517,6 +520,130 @@ pub(super) fn draw_footer(
             ),
         );
     }
+}
+
+/// One chip per monitored server: state dot, position, label and a short
+/// state or decode rate. Chips that do not fit collapse into `+N more`; the
+/// selected server is highlighted. Only already-collected summary data is
+/// shown, so a server without evidence reads `—`, never a guessed idle.
+pub(super) fn server_strip_line(
+    servers: &[ServerSummary],
+    selected: &str,
+    overflow_count: usize,
+    width: usize,
+) -> Line<'static> {
+    let head = " SERVERS ";
+    let mut spans = vec![Span::styled(
+        head,
+        Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+    )];
+    let mut used = head.chars().count();
+    let tail_reserve = 24;
+    for (index, server) in servers.iter().enumerate() {
+        let (dot, state, color) = server_chip_state(server);
+        let label = fit_cell(&server.label, 22);
+        let chip_width = 1
+            + 1
+            + 1
+            + (index + 1).to_string().len()
+            + 1
+            + label.chars().count()
+            + 1
+            + state.chars().count()
+            + 2;
+        let remaining = servers.len() - index;
+        if used + chip_width + if remaining > 1 { tail_reserve } else { 0 } > width {
+            let offline = servers[index..]
+                .iter()
+                .filter(|s| !s.connected && !s.reconnecting)
+                .count();
+            let mut more = format!(" +{remaining} more");
+            if offline > 0 {
+                more.push_str(&format!(" ({offline} offline)"));
+            }
+            spans.push(Span::styled(more, Style::default().fg(MUTED)));
+            break;
+        }
+        let is_selected = server.key == selected;
+        let bg = if is_selected {
+            Style::default().bg(PROCESS_SELECTED_BG)
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(" ", bg));
+        spans.push(Span::styled(dot, bg.fg(color)));
+        spans.push(Span::styled(format!(" {} ", index + 1), bg.fg(MUTED)));
+        let label_style = if is_selected {
+            bg.fg(WHITE).add_modifier(Modifier::BOLD)
+        } else {
+            bg.fg(WHITE)
+        };
+        spans.push(Span::styled(label, label_style));
+        spans.push(Span::styled(format!(" {state} "), bg.fg(color)));
+        spans.push(Span::styled("│", Style::default().fg(BORDER)));
+        used += chip_width;
+    }
+    if overflow_count > 0 {
+        spans.push(Span::styled(
+            format!("  {overflow_count} over limit"),
+            Style::default().fg(YELLOW),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn server_chip_state(server: &ServerSummary) -> (&'static str, String, ratatui::style::Color) {
+    use crate::domain::ActivityPhase;
+    if server.reconnecting {
+        return ("●", "stale".to_string(), YELLOW);
+    }
+    if !server.connected {
+        return ("○", "offline".to_string(), RED);
+    }
+    match server.phase {
+        Some(ActivityPhase::Generating) => (
+            "●",
+            server
+                .generation_tps
+                .map(|tps| format!("{} t/s", compact_rate(tps)))
+                .unwrap_or_else(|| "decoding".to_string()),
+            ORK_GREEN,
+        ),
+        Some(ActivityPhase::Prefill) => ("●", "prefill".to_string(), LLM_ACCENT),
+        Some(ActivityPhase::Idle) => ("●", "idle".to_string(), MUTED),
+        Some(ActivityPhase::Unknown) | None => ("●", "—".to_string(), MUTED),
+        Some(_) => ("●", "busy".to_string(), ORK_GREEN),
+    }
+}
+
+/// Splits a `[key] action` hint string into spans: keys bright and bold,
+/// brackets in the border color and the action text muted. The text (and so
+/// its width) is unchanged.
+fn key_hint_line(text: &str) -> Line<'static> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']').map(|i| open + i) else {
+            break;
+        };
+        if open > 0 {
+            spans.push(Span::styled(
+                rest[..open].to_string(),
+                Style::default().fg(MUTED),
+            ));
+        }
+        spans.push(Span::styled("[", Style::default().fg(BORDER)));
+        spans.push(Span::styled(
+            rest[open + 1..close].to_string(),
+            Style::default().fg(WHITE).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled("]", Style::default().fg(BORDER)));
+        rest = &rest[close + 1..];
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_string(), Style::default().fg(MUTED)));
+    }
+    Line::from(spans)
 }
 
 pub fn refresh_controls(area: Rect) -> Option<RefreshControls> {

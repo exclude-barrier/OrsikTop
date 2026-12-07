@@ -3,18 +3,17 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
 use super::gpu_panel::temperature_color;
+use super::widgets::panel_block;
 use super::widgets::{
     bytes_to_gib, clamp_percent, compact_cpu_model, display_width, interpolate_stops, label_span,
     meter_line, percent, truncate_title, unavailable_meter_line, value_span,
 };
-use super::{
-    BAR_EMPTY, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW,
-};
+use super::{BAR_EMPTY, MUTED, ORANGE, RED, SYS_ACCENT, WHITE, YELLOW};
 use crate::cpu::{CpuCoreKind, CpuPhysicalCore, CpuTopology};
 use crate::domain::SystemStats;
 
@@ -55,10 +54,10 @@ pub(super) fn system_full_view(width: u16, height: u16) -> bool {
 }
 
 pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
-    let block = Block::default()
-        .title(system_panel_title(&system.cpu_topology, area.width))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = panel_block(
+        system_panel_title(&system.cpu_topology, area.width),
+        SYS_ACCENT,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -84,7 +83,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             "RAM",
             pct,
             bar_width,
-            CYAN,
+            SYS_ACCENT,
             format!("{:>4.1}%", pct),
             vec![],
         ),
@@ -113,14 +112,14 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
                 "CPU",
                 system.cpu_usage,
                 bar_width,
-                ORK_GREEN,
+                SYS_ACCENT,
                 format!("{:>4.1}%", clamp_percent(system.cpu_usage)),
                 vec![],
             ),
             ram_meter.clone(),
             Line::from(vec![
                 label_span(" USED     "),
-                value_span(&ram_used_text, CYAN),
+                value_span(&ram_used_text, WHITE),
             ]),
             Line::from(vec![
                 label_span(" TOTAL    "),
@@ -169,7 +168,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             "CPU",
             system.cpu_usage,
             bar_width,
-            ORK_GREEN,
+            SYS_ACCENT,
             format!("{:>4.1}%", clamp_percent(system.cpu_usage)),
             vec![],
         ),
@@ -204,7 +203,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             value_span(
                 &power,
                 if system.cpu_power_w.is_some() {
-                    CYAN
+                    WHITE
                 } else {
                     MUTED
                 },
@@ -233,7 +232,10 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
 
     lines.extend([
         ram_meter,
-        Line::from(vec![label_span("      "), value_span(&ram_pair_text, CYAN)]),
+        Line::from(vec![
+            label_span("      "),
+            value_span(&ram_pair_text, WHITE),
+        ]),
         Line::from(vec![
             label_span(" SWAP "),
             value_span(
@@ -315,7 +317,7 @@ pub(super) fn physical_core_minibar_rows(
     lines.push(Line::from(vec![
         Span::styled(
             " P-CORES",
-            Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD),
+            Style::default().fg(SYS_ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::raw("            "),
         Span::styled(
@@ -329,7 +331,7 @@ pub(super) fn physical_core_minibar_rows(
 
         if let Some(core) = performance.get(row) {
             let usage = physical_core_average(core, usages, online);
-            let color = physical_core_color(usage, ORK_GREEN);
+            let color = physical_core_color(usage, SYS_ACCENT);
             spans.push(Span::styled(
                 format!(" P{row}  "),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -353,7 +355,7 @@ pub(super) fn physical_core_minibar_rows(
 
         if let Some(core) = efficiency.get(row) {
             let usage = physical_core_average(core, usages, online);
-            let color = physical_core_color(usage, CYAN);
+            let color = physical_core_color(usage, E_CORE);
             spans.push(Span::styled(
                 format!("E{row}  "),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -584,13 +586,16 @@ pub(super) fn compact_core_heatmap_rows(
     lines
 }
 
+/// E-cores keep a softer tint of the system accent so P/E stay distinct.
+const E_CORE: Color = Color::Rgb(205, 170, 130);
+const SYS_DIM: Color = Color::Rgb(120, 95, 60);
+
 pub(super) fn core_usage_color(usage: f64) -> Color {
     match clamp_percent(usage) {
         value if value >= 90.0 => ORANGE,
         value if value >= 75.0 => YELLOW,
-        value if value >= 50.0 => BRIGHT_GREEN,
-        value if value >= 25.0 => ORK_GREEN,
-        value if value >= 2.0 => DIM_GREEN,
+        value if value >= 25.0 => SYS_ACCENT,
+        value if value >= 2.0 => SYS_DIM,
         _ => BAR_EMPTY,
     }
 }

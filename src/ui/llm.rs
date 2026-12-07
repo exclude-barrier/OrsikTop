@@ -5,17 +5,20 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
 use super::gpu_panel::gpu_attribution_label;
 use super::history::draw_llm_rate_history;
+use super::widgets::panel_block;
 use super::widgets::{
     compact_tokens, format_sample_age, format_uptime, grouped_f64, grouped_u64, label_span,
     llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
 };
-use super::{UiState, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{
+    UiState, BRIGHT_GREEN, CYAN, LLM_ACCENT, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW,
+};
 use crate::domain::{GpuMapping, LlmSlotInfo, LlmStats};
 
 pub(super) fn draw_llm(
@@ -33,10 +36,7 @@ pub(super) fn draw_llm(
     } else {
         " LLM INFERENCE "
     };
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = panel_block(title, LLM_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -861,7 +861,7 @@ pub(super) fn context_color(percent: f64) -> Color {
         v if v >= 97.0 => RED,
         v if v >= 90.0 => ORANGE,
         v if v >= 80.0 => YELLOW,
-        _ => ORK_GREEN,
+        _ => LLM_ACCENT,
     }
 }
 

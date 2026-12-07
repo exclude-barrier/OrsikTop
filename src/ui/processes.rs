@@ -5,15 +5,16 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
+use super::widgets::panel_block;
 use super::widgets::{compact_memory, fit_cell, gpu_cell, pad_cell, thread_cell};
 use super::{
     ProcessDisplayRow, ProcessGroup, ProcessHeaderHit, ProcessRowTarget, ProcessRowsHit,
-    ProcessSortKey, UiState, BRIGHT_GREEN, CYAN, INNER_GREEN, MUTED, ORANGE, ORK_GREEN,
-    PROCESS_SELECTED_BG, YELLOW,
+    ProcessSortKey, UiState, GPU_ACCENT, INNER, MUTED, ORANGE, PROCESS_SELECTED_BG, PROC_ACCENT,
+    WHITE, YELLOW,
 };
 use crate::domain::{ProcessIdentity, ProcessStats};
 
@@ -259,10 +260,7 @@ pub(super) fn draw_processes(
         )
     };
 
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(title, PROC_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -481,7 +479,7 @@ pub(super) fn process_header_button(
         format!("{button:<width$}")
     };
     let mut style = Style::default()
-        .fg(if is_active { ORK_GREEN } else { MUTED })
+        .fg(if is_active { WHITE } else { MUTED })
         .add_modifier(Modifier::BOLD);
     if is_active {
         style = style
@@ -545,7 +543,7 @@ impl ProcessGpuColumns {
         vram_bytes: Option<u64>,
         selected: bool,
     ) {
-        let style = process_cell_style(CYAN, selected, false);
+        let style = process_cell_style(GPU_ACCENT, selected, false);
         if self.gpu {
             line.spans
                 .push(Span::styled(format!(" {:>6}", gpu_cell(gpu_bytes)), style));
@@ -633,7 +631,7 @@ pub(super) fn draw_process_scrollbar(
             let in_thumb = row >= thumb_start && row < thumb_start + thumb_len;
             Line::from(Span::styled(
                 if in_thumb { "█" } else { "│" },
-                Style::default().fg(if in_thumb { ORK_GREEN } else { INNER_GREEN }),
+                Style::default().fg(if in_thumb { PROC_ACCENT } else { INNER }),
             ))
         })
         .collect::<Vec<_>>();
@@ -726,7 +724,7 @@ pub(super) fn process_group_line_compact(
         ),
         Span::styled(
             pad_cell(&program, program_width),
-            process_cell_style(ORK_GREEN, selected, true),
+            process_cell_style(PROC_ACCENT, selected, true),
         ),
         Span::styled(
             format!("{:>6.1}", cpu_pct),
@@ -734,7 +732,7 @@ pub(super) fn process_group_line_compact(
         ),
         Span::styled(
             format!(" {:>8}", compact_memory(memory_bytes)),
-            process_cell_style(CYAN, selected, false),
+            process_cell_style(WHITE, selected, false),
         ),
         Span::styled(
             format!(" {:>5}", thread_cell(threads)),
@@ -772,7 +770,7 @@ pub(super) fn process_line_compact(
         Span::styled(
             pad_cell(&program, program_width),
             process_cell_style(
-                if program_bold { ORK_GREEN } else { MUTED },
+                if program_bold { WHITE } else { MUTED },
                 selected,
                 program_bold,
             ),
@@ -783,7 +781,7 @@ pub(super) fn process_line_compact(
         ),
         Span::styled(
             format!(" {:>8}", compact_memory(process.memory_bytes)),
-            process_cell_style(CYAN, selected, false),
+            process_cell_style(WHITE, selected, false),
         ),
         Span::styled(
             format!(" {:>5}", thread_cell(process.threads)),
@@ -822,7 +820,7 @@ pub(super) fn process_group_line_wide(
         ),
         Span::styled(
             pad_cell(&program, 16),
-            process_cell_style(ORK_GREEN, selected, true),
+            process_cell_style(PROC_ACCENT, selected, true),
         ),
         Span::styled(
             pad_cell(&command, command_width),
@@ -834,7 +832,7 @@ pub(super) fn process_group_line_wide(
         ),
         Span::styled(
             format!(" {:>8}", compact_memory(memory_bytes)),
-            process_cell_style(CYAN, selected, false),
+            process_cell_style(WHITE, selected, false),
         ),
         Span::styled(
             format!(" {:>5}", thread_cell(threads)),
@@ -873,7 +871,7 @@ pub(super) fn process_line_wide(
         Span::styled(
             pad_cell(&program, 16),
             process_cell_style(
-                if program_bold { ORK_GREEN } else { MUTED },
+                if program_bold { WHITE } else { MUTED },
                 selected,
                 program_bold,
             ),
@@ -888,7 +886,7 @@ pub(super) fn process_line_wide(
         ),
         Span::styled(
             format!(" {:>8}", compact_memory(process.memory_bytes)),
-            process_cell_style(CYAN, selected, false),
+            process_cell_style(WHITE, selected, false),
         ),
         Span::styled(
             format!(" {:>5}", thread_cell(process.threads)),
@@ -920,9 +918,9 @@ pub(super) fn process_cpu_color(cpu_pct: f64) -> Color {
     } else if cpu_pct >= 50.0 {
         YELLOW
     } else if cpu_pct >= 10.0 {
-        BRIGHT_GREEN
+        WHITE
     } else {
-        ORK_GREEN
+        MUTED
     }
 }
 

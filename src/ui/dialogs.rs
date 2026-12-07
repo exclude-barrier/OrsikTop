@@ -5,14 +5,15 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
     Frame,
 };
 
+use super::widgets::panel_block;
 use super::widgets::{compact_endpoint, fit_cell, format_sample_age, pad_cell};
 use super::{
-    SettingsField, UiState, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORK_GREEN, PROCESS_SELECTED_BG,
-    RED, WHITE, YELLOW,
+    SettingsField, UiState, BORDER, BRIGHT_GREEN, CYAN, LLM_ACCENT, MUTED, ORK_GREEN,
+    PROCESS_SELECTED_BG, RED, WHITE, YELLOW,
 };
 use crate::domain::{ActivityPhase, ServerSummary};
 
@@ -35,10 +36,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, area: Rect) {
     );
 
     frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(" HELP · OrsikTop ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(" HELP · OrsikTop ", LLM_ACCENT);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -93,7 +91,7 @@ pub(super) fn draw_help_popup(frame: &mut Frame, area: Rect) {
         ]),
         Line::from(heading(" KEYBOARD")),
         Line::from(Span::styled(
-            " Esc quit · h help · q settings · s servers · / search",
+            " q quit · h help · Esc settings · s servers · / search",
             Style::default().fg(WHITE),
         )),
         Line::from(Span::styled(
@@ -131,10 +129,7 @@ fn draw_help_compact(frame: &mut Frame, area: Rect) {
         height,
     );
     frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(" HELP · OrsikTop ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(" HELP · OrsikTop ", LLM_ACCENT);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -178,10 +173,7 @@ pub(super) fn draw_settings_too_small(frame: &mut Frame, area: Rect) {
         height,
     );
     frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(" SETTINGS ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(" SETTINGS ", LLM_ACCENT);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     frame.render_widget(
@@ -274,12 +266,10 @@ pub(super) fn draw_server_selector(
     } else {
         format!("{}/{}", highlight + 1, servers.len())
     };
-    let block = Block::default()
-        .title(format!(
-            " LLM SERVERS {position} · Up/Down · Enter select · Esc close "
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(
+        format!(" LLM SERVERS {position} · Up/Down · Enter select · Esc close "),
+        LLM_ACCENT,
+    );
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -372,14 +362,14 @@ pub(super) fn draw_server_selector(
         if used + 11 <= inner_width {
             header.push(Span::styled(
                 format!("{:<10} ", server.backend.label()),
-                Style::default().fg(DIM_GREEN),
+                Style::default().fg(BORDER),
             ));
             used += 11;
         }
         if inner_width > used {
             header.push(Span::styled(
                 fit_cell(&compact_endpoint(&server.endpoint), inner_width - used),
-                Style::default().fg(DIM_GREEN),
+                Style::default().fg(BORDER),
             ));
         }
         lines.push(Line::from(header));
@@ -686,7 +676,7 @@ pub(super) fn draw_settings_popup(frame: &mut Frame, area: Rect, state: &UiState
                     format!("{:<entry_width$}", fit_cell(&preview, entry_width)),
                     Style::default().fg(WHITE),
                 ),
-                Span::styled("  primary", Style::default().fg(DIM_GREEN)),
+                Span::styled("  primary", Style::default().fg(BORDER)),
             ]),
             PRIMARY_ROW,
         ));
@@ -825,7 +815,7 @@ pub(super) fn draw_settings_popup(frame: &mut Frame, area: Rect, state: &UiState
         for (index, entry) in extras.iter().enumerate().skip(start).take(visible) {
             let selected = focused && index == highlight;
             let (status, status_color) = if monitoring.flags.get(index).copied().unwrap_or(false) {
-                ("monitored", DIM_GREEN)
+                ("monitored", BORDER)
             } else {
                 ("not monitored", YELLOW)
             };
@@ -886,10 +876,7 @@ pub(super) fn draw_settings_popup(frame: &mut Frame, area: Rect, state: &UiState
         height,
     );
     frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(" SETTINGS · OrsikTop ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = panel_block(" SETTINGS · OrsikTop ", LLM_ACCENT);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     frame.render_widget(Paragraph::new(lines), inner);

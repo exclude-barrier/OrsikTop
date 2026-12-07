@@ -3,15 +3,16 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
+use super::widgets::panel_block;
 use super::widgets::{
     fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line, optional_number, percent,
     unavailable_meter_line,
 };
-use super::{CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{CYAN, GPU_ACCENT, MUTED, ORANGE, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuStats, MappedGpu};
 use crate::gpu;
 
@@ -97,10 +98,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
         Line::from(Span::raw(base_title))
     };
 
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = panel_block(title, GPU_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -142,19 +140,19 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
             fixed_data_pair(
                 "MEMCTRL",
                 optional_number(gpu.memory_utilization, 0, "%"),
-                CYAN,
+                WHITE,
                 17,
             ),
             fixed_data_pair(
                 "PCIe RX",
                 optional_number(gpu.pcie_rx_mb_s, 1, " MB/s"),
-                CYAN,
+                WHITE,
                 22,
             ),
             fixed_data_pair(
                 "TX",
                 optional_number(gpu.pcie_tx_mb_s, 1, " MB/s"),
-                CYAN,
+                WHITE,
                 18,
             ),
         ];
@@ -174,10 +172,10 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
             "GPU",
             utilization,
             bar_width,
-            ORK_GREEN,
+            GPU_ACCENT,
             format!("{:>3.0}%", utilization),
             vec![
-                fixed_data_pair("CORE", core_text, ORK_GREEN, 21),
+                fixed_data_pair("CORE", core_text, WHITE, 21),
                 fixed_data_pair("PSTATE", gpu.pstate.clone(), WHITE, 16),
             ],
         ),
@@ -185,7 +183,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
             "GPU",
             bar_width,
             vec![
-                fixed_data_pair("CORE", core_text, ORK_GREEN, 21),
+                fixed_data_pair("CORE", core_text, WHITE, 21),
                 fixed_data_pair("PSTATE", gpu.pstate.clone(), WHITE, 16),
             ],
         ),
@@ -233,7 +231,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
                     gpu.temperature_c.map(temperature_color).unwrap_or(MUTED),
                     16,
                 ),
-                fixed_data_pair("FAN", fan_text, ORK_GREEN, 13),
+                fixed_data_pair("FAN", fan_text, WHITE, 13),
             ],
         ),
         None => unavailable_meter_line(
@@ -247,7 +245,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
                     gpu.temperature_c.map(temperature_color).unwrap_or(MUTED),
                     16,
                 ),
-                fixed_data_pair("FAN", fan_text, ORK_GREEN, 13),
+                fixed_data_pair("FAN", fan_text, WHITE, 13),
             ],
         ),
     };
@@ -265,7 +263,7 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
                 "I/O",
                 pct,
                 bar_width,
-                CYAN,
+                GPU_ACCENT,
                 if pct > 0.0 && pct < 1.0 {
                     " <1%".to_string()
                 } else {
@@ -321,7 +319,7 @@ pub(super) fn temperature_color(celsius: f64) -> Color {
         v if v >= 85.0 => RED,
         v if v >= 80.0 => ORANGE,
         v if v >= 70.0 => YELLOW,
-        _ => ORK_GREEN,
+        _ => WHITE,
     }
 }
 
@@ -330,7 +328,7 @@ pub(super) fn power_color(percent: f64) -> Color {
         v if v >= 99.0 => RED,
         v if v >= 95.0 => ORANGE,
         v if v >= 85.0 => YELLOW,
-        _ => ORK_GREEN,
+        _ => WHITE,
     }
 }
 
@@ -339,7 +337,7 @@ pub(super) fn vram_color(percent: f64) -> Color {
         v if v >= 99.0 => RED,
         v if v >= 98.0 => ORANGE,
         v if v >= 95.0 => YELLOW,
-        _ => CYAN,
+        _ => WHITE,
     }
 }
 

@@ -4,10 +4,32 @@ use std::time::Duration;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
+    widgets::{Block, BorderType, Borders},
 };
 
-use super::{BAR_EMPTY, CYAN, INNER_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{
+    BAR_EMPTY, BORDER, GPU_ACCENT, INNER, LLM_ACCENT, MUTED, ORANGE, RED, SYS_ACCENT, WHITE, YELLOW,
+};
 use crate::cpu::{CpuTopology, CpuVendor};
+
+/// Rounded panel frame in the neutral border color; the title carries the
+/// panel's accent so each area is recognizable by color alone.
+pub(super) fn panel_block<'a>(title: impl Into<Line<'a>>, accent: Color) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .title_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(BORDER))
+}
+
+/// Untitled rounded frame for the header and footer bars.
+pub(super) fn plain_block<'a>() -> Block<'a> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(BORDER))
+}
 
 pub(super) fn format_sample_age(age: Duration) -> String {
     let millis = age.as_millis();
@@ -56,7 +78,7 @@ pub(super) fn llm_metric_cell(text: &str, width: usize, color: Color, bold: bool
 }
 
 pub(super) fn llm_sep() -> Span<'static> {
-    Span::styled("  │  ", Style::default().fg(INNER_GREEN))
+    Span::styled("  │  ", Style::default().fg(INNER))
 }
 
 pub(super) fn grouped_u64(value: u64) -> String {
@@ -263,8 +285,8 @@ pub(super) fn button_span(text: &'static str) -> Span<'static> {
     Span::styled(
         text,
         Style::default()
-            .fg(Color::Black)
-            .bg(ORK_GREEN)
+            .fg(WHITE)
+            .bg(BORDER)
             .add_modifier(Modifier::BOLD),
     )
 }
@@ -385,35 +407,39 @@ pub(super) fn fine_bar_spans(
 }
 
 pub(super) fn bar_gradient_color(label: &str, level: f64, fallback: Color) -> Color {
-    const DARK_GREEN: Color = Color::Rgb(35, 90, 38);
-    const DARK_CYAN: Color = Color::Rgb(24, 82, 100);
+    // Each bar fades from a dimmed tint of its panel accent to the accent;
+    // capacity bars additionally turn yellow/orange/red near their limit.
+    const GPU_DIM: Color = Color::Rgb(72, 62, 108);
+    const SYS_DIM: Color = Color::Rgb(100, 80, 50);
+    const LLM_DIM: Color = Color::Rgb(36, 90, 100);
 
     let stops: &[(f64, Color)] = match label {
-        "GPU" | "CPU" => &[(0.0, DARK_GREEN), (100.0, ORK_GREEN)],
+        "GPU" => &[(0.0, GPU_DIM), (100.0, GPU_ACCENT)],
+        "CPU" => &[(0.0, SYS_DIM), (100.0, SYS_ACCENT)],
         "VRAM" => &[
-            (0.0, DARK_CYAN),
-            (90.0, CYAN),
+            (0.0, GPU_DIM),
+            (90.0, GPU_ACCENT),
             (95.0, YELLOW),
             (98.0, ORANGE),
             (100.0, RED),
         ],
         "RAM" => &[
-            (0.0, DARK_CYAN),
-            (70.0, CYAN),
+            (0.0, SYS_DIM),
+            (70.0, SYS_ACCENT),
             (85.0, YELLOW),
             (95.0, ORANGE),
             (100.0, RED),
         ],
         "PWR" => &[
-            (0.0, DARK_GREEN),
-            (65.0, ORK_GREEN),
+            (0.0, GPU_DIM),
+            (65.0, GPU_ACCENT),
             (85.0, YELLOW),
             (95.0, ORANGE),
             (100.0, RED),
         ],
         "CTX" => &[
-            (0.0, DARK_GREEN),
-            (65.0, ORK_GREEN),
+            (0.0, LLM_DIM),
+            (65.0, LLM_ACCENT),
             (80.0, YELLOW),
             (90.0, ORANGE),
             (97.0, RED),
