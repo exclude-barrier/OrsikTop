@@ -6,7 +6,7 @@ All notable changes to OrsikTop will be documented here.
 
 ### Added
 
-- Native Windows x64 build, portable ZIP and CI coverage. Windows uses NVIDIA NVML for device telemetry and Win32 snapshots for process thread counts and local llama.cpp discovery, with CPU/RAM and process metrics from `sysinfo`. Live NVIDIA verification on Windows is pending.
+- Native Windows x64 build, portable ZIP and CI coverage. Windows uses NVIDIA NVML for device telemetry and Win32 snapshots for process thread counts and local llama.cpp discovery, with CPU/RAM and process metrics from `sysinfo`. Explicitly configured Strata, SGLang and vLLM endpoints are monitored as on Linux. Linux-only sources (procfs, sysfs, hwmon, DRM fdinfo, AMD and Intel GPU providers, CPU temperature and power, load average) report `—` on Windows instead of failing. Live NVIDIA verification on Windows is pending.
 
 ### Changed
 
