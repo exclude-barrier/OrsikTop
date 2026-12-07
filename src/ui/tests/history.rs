@@ -96,7 +96,7 @@ fn missing_host_sensor_hides_current_header_without_erasing_valid_history() {
     );
     assert!(render_column(0, &state.gpu_history, state.last_host_sample_at).contains("42%"));
     state.push_sample(&GpuStats::default(), &SystemStats::default());
-    assert_eq!(state.gpu_history.len(), 1);
+    assert_eq!(state.gpu_history.len(), 2);
     assert!(render_column(0, &state.gpu_history, state.last_host_sample_at).contains('—'));
 }
 
@@ -135,7 +135,7 @@ fn missing_or_held_llm_rates_are_not_presented_as_current_history_values() {
         LlmStats::default(),
     ] {
         state.record_llm_sample("a", "a", &llm);
-        assert_eq!(state.llm_history.decode.len(), 1);
+        assert_eq!(state.llm_history.decode.len(), 2);
         for kind in 1..3 {
             let text = render_column(
                 kind,
@@ -148,4 +148,15 @@ fn missing_or_held_llm_rates_are_not_presented_as_current_history_values() {
             );
         }
     }
+}
+
+#[test]
+fn resampling_breaks_the_line_until_the_metric_returns() {
+    let now = Instant::now();
+    let mut history = VecDeque::new();
+    push_history_at(&mut history, 10.0, now - Duration::from_secs(30));
+    crate::ui::history::mark_history_gap(&mut history, now - Duration::from_secs(20));
+    push_history_at(&mut history, 25.0, now);
+    let columns = super::super::history::resample_history(&history, 7, now);
+    assert_eq!(&columns[3..], &[Some(10.0), None, None, Some(25.0)]);
 }

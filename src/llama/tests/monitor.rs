@@ -1199,3 +1199,12 @@ fn rate_baselines_record_each_http_response_before_slow_props() {
         assert!(metrics_at < slots_at && slots_at < props_sent);
     });
 }
+
+#[test]
+fn unsupported_props_uses_the_refresh_window() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    monitor.apply_props_result(JsonOutcome::Http(reqwest::StatusCode::NOT_FOUND));
+    assert!(!monitor.props_needs_refresh());
+    monitor.props.last_refresh = Some(Instant::now() - PROPS_REFRESH);
+    assert!(monitor.props_needs_refresh());
+}

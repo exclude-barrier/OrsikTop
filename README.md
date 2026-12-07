@@ -20,7 +20,7 @@ OrsikTop brings **LLM inference, GPU telemetry, Linux system load and processes*
 - **Multiple servers:** monitor up to 16 endpoints concurrently, with separate connection state and throughput history. Servers poll independently, so a slow endpoint never delays the healthy ones. Switch servers without losing their histories.
 - **Settings in the TUI:** add, edit and remove additional endpoints; change GPU selection and refresh settings without restarting.
 - **GPU and system telemetry:** NVIDIA, AMD and Intel backends, CPU/core activity, RAM, swap, sensors and 60-second histories. Available metrics depend on hardware, drivers and permissions.
-- **Interactive processes:** sort, search, group and pin processes, with per-process GPU telemetry where available. Each process appears once, not once per thread; CPU and memory cover the whole process, while `THR` shows its current thread count.
+- **Interactive processes:** sort, search, group and pin processes, with per-process GPU telemetry where available, including NVIDIA VRAM from NVML. Each process appears once, not once per thread; CPU and memory cover the whole process, while `THR` shows its current thread count.
 - **Explicit uncertainty:** unknown fields and missing or expired history readings show `—`; a measured zero stays zero. Held samples are marked stale. Unknown activity is not guessed to be idle.
 
 ## Quick start

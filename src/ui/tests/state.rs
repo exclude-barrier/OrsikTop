@@ -97,8 +97,8 @@ fn llm_history_ignores_held_reconnect_samples() {
             ..LlmStats::default()
         },
     );
-    assert_eq!(state.llm_history.prefill.len(), 1);
-    assert_eq!(state.llm_history.decode.len(), 1);
+    assert_eq!(state.llm_history.prefill.len(), 2);
+    assert_eq!(state.llm_history.decode.len(), 2);
 }
 
 #[test]

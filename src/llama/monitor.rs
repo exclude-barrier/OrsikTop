@@ -388,7 +388,16 @@ impl LlamaMonitor {
     pub(crate) fn apply_props_result(&mut self, outcome: JsonOutcome) {
         let props = match outcome {
             JsonOutcome::Ok(props) => props,
-            // A failed /props refresh must not extend the 30 s window: the
+            JsonOutcome::Http(
+                StatusCode::NOT_FOUND
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::NOT_IMPLEMENTED,
+            ) => {
+                self.props_dirty = false;
+                self.props.last_refresh = Some(Instant::now());
+                return;
+            }
+            // A transient /props failure must not extend the 30 s window: the
             // next sample retries while the cached props keep being shown.
             JsonOutcome::Http(..) | JsonOutcome::Unreachable(..) | JsonOutcome::Invalid(..) => {
                 self.props_dirty = true;

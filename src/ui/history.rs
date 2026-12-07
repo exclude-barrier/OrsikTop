@@ -485,8 +485,10 @@ pub(super) fn resample_history(
         .iter()
         .filter_map(|sample| {
             let age = now.saturating_duration_since(sample.at);
-            (age <= HISTORY_WINDOW && sample.value.is_finite())
-                .then_some((window_secs - age.as_secs_f64(), sample.value.max(0.0)))
+            (age <= HISTORY_WINDOW).then_some((
+                window_secs - age.as_secs_f64(),
+                sample.value.is_finite().then_some(sample.value.max(0.0)),
+            ))
         })
         .peekable();
 
@@ -504,7 +506,7 @@ pub(super) fn resample_history(
             if offset > target {
                 break;
             }
-            current = Some(sample);
+            current = sample;
             points.next();
         }
 
@@ -573,18 +575,33 @@ pub(super) fn observe_llm_into(history: &mut LlmHistory, llm: &LlmStats, now: In
         }
         history.was_connected = true;
         history.last_fresh_at = Some(now);
-        if llm.metrics_available {
-            if let Some(value) = llm.prompt_tps {
-                push_metric_history_at(&mut history.prefill, value, now);
-            }
-            if let Some(value) = llm.generation_tps {
-                push_metric_history_at(&mut history.decode, value, now);
-            }
-        }
     } else if !llm.connected {
         history.was_connected = false;
         history.connected_since = None;
         history.connected_flash_until = None;
+    }
+    let fresh = llm.connected && !llm.reconnecting && llm.metrics_available;
+    for (points, rate) in [
+        (&mut history.prefill, llm.prompt_tps),
+        (&mut history.decode, llm.generation_tps),
+    ] {
+        match rate.filter(|rate| fresh && rate.is_finite()) {
+            Some(rate) => push_metric_history_at(points, rate, now),
+            None => mark_history_gap(points, now),
+        }
+    }
+}
+
+pub(super) fn mark_history_gap(history: &mut VecDeque<TimedSample>, now: Instant) {
+    if history.back().is_some_and(|point| point.value.is_finite()) {
+        // A non-finite value is a gap marker, never a plotted measurement.
+        history.push_back(TimedSample {
+            at: now,
+            value: f64::NAN,
+        });
+        if history.len() > HISTORY_MAX_SAMPLES {
+            history.pop_front();
+        }
     }
 }
 

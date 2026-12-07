@@ -4,6 +4,16 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Show NVIDIA per-process VRAM from NVML when the driver reports it.
+
+### Changed
+
+- Pair slot samples in linear time and share process lists across snapshots.
+- Retry unsupported inference metadata endpoints on the normal refresh interval.
+- Show a gap when telemetry is missing from a history sample.
+
 ### Fixed
 
 - Measure live LLM throughput using the receive time of each metrics or slots response.

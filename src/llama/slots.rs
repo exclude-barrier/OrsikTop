@@ -211,6 +211,19 @@ pub(super) fn slot_delta_tps(
         return unavailable;
     }
 
+    if previous.len() != current.len() {
+        return unavailable;
+    }
+    let mut previous_by_id = std::collections::HashMap::with_capacity(previous.len());
+    for slot in previous {
+        let Some(id) = slot.slot_id else {
+            return unavailable;
+        };
+        if previous_by_id.insert(id, slot).is_some() {
+            return unavailable;
+        }
+    }
+
     let mut prompt_delta = 0u64;
     let mut decoded_delta = 0u64;
     let mut prompt_known = true;
@@ -225,23 +238,7 @@ pub(super) fn slot_delta_tps(
         let Some(slot_id) = current_slot.slot_id else {
             return unavailable;
         };
-        if current
-            .iter()
-            .filter(|slot| slot.slot_id == Some(slot_id))
-            .count()
-            != 1
-        {
-            return unavailable;
-        }
-        if previous
-            .iter()
-            .filter(|slot| slot.slot_id == Some(slot_id))
-            .count()
-            != 1
-        {
-            return unavailable;
-        }
-        let Some(previous_slot) = previous.iter().find(|slot| slot.slot_id == Some(slot_id)) else {
+        let Some(previous_slot) = previous_by_id.remove(&slot_id) else {
             return unavailable;
         };
         if !task_ids_match(previous_slot.task_id, current_slot.task_id) {
@@ -271,26 +268,6 @@ pub(super) fn slot_delta_tps(
             }
             (None, None) if idle => {}
             _ => decoded_known = false,
-        }
-    }
-
-    // The loop above only verifies that every *current* slot can be paired.
-    // Every *previous* slot must also still be present exactly once — without
-    // this, a slot that disappeared would let the survivors' deltas be summed
-    // and preferred over the aggregate, silently under-reporting server
-    // activity. A previous slot without an `id` cannot be verified either, so
-    // it abstains for the same reason.
-    for previous_slot in previous {
-        let Some(slot_id) = previous_slot.slot_id else {
-            return unavailable;
-        };
-        if current
-            .iter()
-            .filter(|slot| slot.slot_id == Some(slot_id))
-            .count()
-            != 1
-        {
-            return unavailable;
         }
     }
 
