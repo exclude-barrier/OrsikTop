@@ -25,7 +25,24 @@ use crate::system::{RealSys, Sys};
 /// not vendor UUIDs). Vendors without a backend yet (e.g. `Other`, `Unknown`)
 /// get an explicit "no backend" error — never a fake reading from another
 /// vendor's API.
+///
+/// Hosts that paravirtualize the GPU (WSL2's `/dev/dxg`, some containers)
+/// expose no DRM devices, so discovery finds nothing even though NVML works.
+/// With an empty discovery list, NVML is asked directly; it only enumerates
+/// NVIDIA devices, so this never reports another vendor's GPU.
 pub fn new_gpu_provider(selector: GpuSelector, gpus: &[DiscoveredGpu]) -> Box<dyn GpuProvider> {
+    if gpus.is_empty() {
+        if cfg!(windows) {
+            // NVML enumerates NVIDIA devices without a DRM inventory on Windows.
+            return Box::new(NvidiaGpuProvider::new(selector));
+        }
+        if !matches!(selector, GpuSelector::Uuid(_)) {
+            let nvidia = NvidiaGpuProvider::new(selector.clone());
+            if nvidia.has_devices() {
+                return Box::new(nvidia);
+            }
+        }
+    }
     new_gpu_provider_with(selector, gpus, RealSys)
 }
 

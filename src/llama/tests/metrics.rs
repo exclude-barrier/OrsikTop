@@ -5,6 +5,10 @@ use serde_json::json;
 #[test]
 fn model_display_name_strips_control_characters_and_bounds_length() {
     assert_eq!(model_display_name("/models/qwen2.5-7b.gguf"), "qwen2.5-7b");
+    assert_eq!(
+        model_display_name(r"C:\Models\qwen2.5-7b.gguf"),
+        "qwen2.5-7b"
+    );
     // ANSI/CR/LF/tab are neutralized (control run collapses to a space).
     let cleaned = model_display_name("evil\x1b[31m\nname\t.gguf");
     assert_eq!(cleaned, "evil [31m name");

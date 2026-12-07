@@ -5,7 +5,6 @@
 //! snapshot delivery stay in `app::spawn_fast_worker`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -138,6 +137,8 @@ pub(crate) fn collect_process_stats(
     drm: &mut DrmSamplerState,
 ) -> Vec<ProcessStats> {
     let now = Instant::now();
+    #[cfg(windows)]
+    let thread_counts = crate::windows_host::process_thread_counts();
     let mut stats = Vec::with_capacity(system.processes().len());
     let mut live = Vec::new();
     for (pid, process) in system.processes().iter() {
@@ -151,16 +152,19 @@ pub(crate) fn collect_process_stats(
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| program.clone());
 
-        let (program, command, threads) = refresh_process_metadata(
-            cache,
-            identity,
-            &program,
-            &command,
-            read_process_thread_count,
-        );
+        #[cfg(windows)]
+        let read_threads = |pid| thread_counts.get(&pid).copied();
+        #[cfg(not(windows))]
+        let read_threads = read_process_thread_count;
+        let (program, command, threads) =
+            refresh_process_metadata(cache, identity, &program, &command, read_threads);
 
         // S8: per-device GPU usage from the process's DRM fdinfo entries.
-        let gpu = sample_process_gpus(&RealSys, now, identity, drm);
+        let gpu = if cfg!(windows) {
+            Vec::new()
+        } else {
+            sample_process_gpus(&RealSys, now, identity, drm)
+        };
 
         stats.push(ProcessStats {
             pid: identity.pid,
@@ -178,8 +182,9 @@ pub(crate) fn collect_process_stats(
     stats
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn read_process_thread_count(pid: u32) -> Option<usize> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let status = RealSys.read_to_string(&PathBuf::from(format!("/proc/{pid}/status")))?;
     status.lines().find_map(|line| {
         let value = line.strip_prefix("Threads:")?;
         value.trim().parse().ok()
@@ -193,7 +198,7 @@ pub(crate) struct CpuTimes {
 }
 
 pub(crate) fn read_cpu_times() -> Option<CpuTimes> {
-    let text = fs::read_to_string("/proc/stat").ok()?;
+    let text = RealSys.read_to_string(std::path::Path::new("/proc/stat"))?;
     parse_cpu_times(&text)
 }
 
@@ -226,7 +231,7 @@ pub(crate) fn io_wait_percent(previous: CpuTimes, current: CpuTimes) -> Option<f
 }
 
 pub(crate) fn read_load_average() -> Option<(f64, f64, f64)> {
-    let text = fs::read_to_string("/proc/loadavg").ok()?;
+    let text = RealSys.read_to_string(std::path::Path::new("/proc/loadavg"))?;
     let mut fields = text.split_whitespace();
     Some((
         fields.next()?.parse().ok()?,
@@ -235,8 +240,17 @@ pub(crate) fn read_load_average() -> Option<(f64, f64, f64)> {
     ))
 }
 
+/// Average `cpu MHz` from `/proc/cpuinfo`, the fallback when cpufreq is absent.
+///
+/// x86 kernels compute a live value only with APERF/MPERF. Without that flag
+/// (WSL2, most VMs) the field is the fixed TSC frequency, so it is reported as
+/// unavailable instead of as a clock that never moves.
 pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
     let text = sys.read_to_string(&PathBuf::from("/proc/cpuinfo"))?;
+    parse_cpu_frequency_mhz(&text)
+}
+
+fn parse_cpu_frequency_mhz(text: &str) -> Option<f64> {
     let mut total = 0.0;
     let mut count = 0u64;
 
@@ -244,6 +258,9 @@ pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
+        if key.trim() == "flags" && !value.split_whitespace().any(|flag| flag == "aperfmperf") {
+            return None;
+        }
         if key.trim() != "cpu MHz" {
             continue;
         }
@@ -257,4 +274,33 @@ pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
     }
 
     (count > 0).then_some(total / count as f64)
+}
+
+#[cfg(test)]
+mod cpu_frequency_tests {
+    use super::parse_cpu_frequency_mhz;
+
+    #[test]
+    fn averages_live_cpuinfo_frequency() {
+        let text =
+            "processor\t: 0\nflags\t\t: fpu constant_tsc aperfmperf\ncpu MHz\t\t: 4000.0\n\n\
+                    processor\t: 1\nflags\t\t: fpu constant_tsc aperfmperf\ncpu MHz\t\t: 3000.0\n";
+        assert_eq!(parse_cpu_frequency_mhz(text), Some(3500.0));
+    }
+
+    #[test]
+    fn static_tsc_frequency_without_aperfmperf_is_unavailable() {
+        // WSL2 / Hyper-V guest: constant 3187 MHz, no APERF/MPERF.
+        let text =
+            "processor\t: 0\nflags\t\t: fpu constant_tsc hypervisor\ncpu MHz\t\t: 3187.199\n";
+        assert_eq!(parse_cpu_frequency_mhz(text), None);
+    }
+
+    #[test]
+    fn cpuinfo_without_flags_line_keeps_reported_frequency() {
+        assert_eq!(
+            parse_cpu_frequency_mhz("cpu MHz\t\t: 2000.0\n"),
+            Some(2000.0)
+        );
+    }
 }

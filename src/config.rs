@@ -139,7 +139,7 @@ pub fn save(config: &AppConfig) -> io::Result<()> {
     let path = config_path().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "HOME/XDG_CONFIG_HOME is unavailable",
+            "the user configuration directory is unavailable",
         )
     })?;
     save_to_path(&path, config)
@@ -332,6 +332,13 @@ fn render_config(config: &AppConfig) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+#[cfg(windows)]
+pub fn config_dir() -> Option<PathBuf> {
+    let directory = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+    directory.is_absolute().then(|| directory.join("orsiktop"))
+}
+
+#[cfg(not(windows))]
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(dir).join("orsiktop"));
@@ -720,6 +727,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn temp_collision_preserves_symlink_and_its_target() {
         let dir = unique_temp_dir("temp-symlink-collision");

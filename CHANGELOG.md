@@ -4,12 +4,54 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Native Windows x64 build, portable ZIP and CI coverage. Windows uses NVIDIA NVML for device telemetry and Win32 snapshots for process thread counts and local llama.cpp discovery, with CPU/RAM and process metrics from `sysinfo`. Explicitly configured Strata, SGLang and vLLM endpoints are monitored as on Linux. Linux-only sources (procfs, sysfs, hwmon, DRM fdinfo, AMD and Intel GPU providers, CPU temperature and power, load average) report `—` on Windows instead of failing. Live NVIDIA verification on Windows is pending.
+
 ### Changed
 
 - Restyle the dashboard: neutral dark background, rounded panel frames, one accent color per panel (GPU violet, LLM cyan, system amber, processes slate) and green/yellow/red reserved for states.
 - Replace braille meters with thin line bars; history becomes stacked full-width lanes with filled area graphs; the GPU panel gets a utilization trend; the LLM panel opens with a KPI row and carries the model name in its title; the system panel lists every core with a small bar.
 - Show a server strip in the header when more than one server is monitored.
 - `q` now quits and `Esc` opens settings; `Esc` still closes any open dialog first.
+- **Inference-first layout from 110 columns.** With at least 110 columns and
+  room for every panel (about 40 rows connected, 32 offline), LLM INFERENCE
+  sits on top at its native width with a new THROUGHPUT · 60 s panel beside
+  it (decode above prefill, current value and window maximum). Below: GPU with
+  a new SLOTS panel under it, SYSTEM beside them, then HISTORY (host graphs
+  only; the LLM rates moved up) and PROCESSES. Narrower or shorter terminals
+  keep the classic layout unchanged.
+- **SLOTS panel.** One row per `/slots` entry: state (BUSY/IDLE), a context
+  bar, percentage and `used / capacity`; the slot that supplies the CTX row is
+  marked `*`. Without `/slots` the panel says so instead of inventing slot
+  state; slots that do not fit end in a `+N more` line. In the inference-first
+  layout it replaces the one-line slot overview of the LLM panel.
+- **Throughput history maximum.** The displayed peak uses the measured 60-second maximum even at rates below one token per second.
+- **Header names model and phase.** `OrsikTop · ONLINE · GENERATING
+  Qwen3.8-27B @ 127.0.0.1:8080`: the request phase follows the link state for
+  a connected, fresh sample, and the model precedes the endpoint. Offline, the
+  header keeps `LLM ENDPOINT <endpoint>`. The `btop for local LLM Orks`
+  tagline is gone from the header.
+- **GPU rows drop whole fields when narrow.** A GPU panel narrower than its
+  rows ends on a complete `LABEL value` pair instead of a word cut in half.
+- Added regression coverage for the layout, width boundaries and measured throughput peak.
+- **Backlog and risk register.** `docs/ENGINEERING_BACKLOG.md` records the
+  structural debt, verification gaps and compatibility risks found in a
+  full-repository review, with the evidence and the order they are closed in.
+- **Test intent in one language.** The comments and assertion messages of the
+  CFA-58 selector baseline and the CFA-90 display-width regression tests are
+  English like the rest of `src/`; the CJK and accented fixture data stays as it
+  is because it is the measured input. Test names, assertions and behavior are
+  unchanged by the comment and assertion-message edits.
+
+### Fixed
+
+- The dashboard header follows the selected server's address when switching
+  between inference servers.
+
+### Security
+
+- Updated `url` to 2.5.9, `quinn-udp` to 0.5.16 and `rustix` to 1.1.6 for RUSTSEC-2026-0592, RUSTSEC-2026-0538 and RUSTSEC-2026-0486.
 
 ## [0.5.0] - 2026-12-07
 

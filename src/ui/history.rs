@@ -72,6 +72,38 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
     );
 }
 
+/// DECODE above PREFILL, each a full-width lane: the THROUGHPUT panel of the
+/// inference-first layout.
+pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state: &UiState) {
+    let lanes = [
+        HistoryLane::rate(
+            "DECODE",
+            &state.llm_history.decode,
+            state.llm_history.last_observed_at,
+            LLM_ACCENT,
+            0,
+        ),
+        HistoryLane::rate(
+            "PREFILL",
+            &state.llm_history.prefill,
+            state.llm_history.last_observed_at,
+            LLM_ACCENT,
+            1,
+        ),
+    ];
+    let half = area.height / 2;
+    draw_history_lane(
+        frame,
+        Rect::new(area.x, area.y, area.width, half),
+        &lanes[0],
+    );
+    draw_history_lane(
+        frame,
+        Rect::new(area.x, area.y + half, area.width, area.height - half),
+        &lanes[1],
+    );
+}
+
 pub(super) fn draw_llm_rate_history_column(
     frame: &mut Frame,
     area: Rect,
@@ -95,14 +127,15 @@ pub(super) fn draw_llm_rate_history_column(
     }
 
     let latest = latest_history_value(history, observed_at);
-    let scale = history_max(history).max(1.0);
+    let window_max = history_max(history);
+    let scale = window_max.max(1.0);
     let header = latest.map_or_else(
         || format!(" {title} —"),
         |value| {
             format!(
                 " {title} {} tok/s · max {}",
                 compact_rate(value),
-                compact_rate(scale)
+                compact_rate(window_max)
             )
         },
     );
@@ -140,7 +173,15 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
     })
 }
 
-pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
+/// `include_llm_rates`: add the DECODE/PREFILL lanes. The inference-first
+/// layout passes `false` because its THROUGHPUT panel already shows both
+/// rates; the classic layout passes `true`.
+pub(super) fn draw_history(
+    frame: &mut Frame,
+    area: Rect,
+    state: &UiState,
+    include_llm_rates: bool,
+) {
     let block = panel_block(" HISTORY · 60 s ", PROC_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -197,8 +238,19 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             5,
         ),
     ];
+    let lanes: Vec<HistoryLane> = lanes
+        .into_iter()
+        .filter(|lane| include_llm_rates || !lane.rate)
+        .collect();
     let count = (inner.height as usize / 2).clamp(1, lanes.len());
-    let visible: Vec<&HistoryLane> = lanes.iter().filter(|lane| lane.priority < count).collect();
+    // Priorities are re-ranked among the lanes that are shown.
+    let mut order: Vec<usize> = lanes.iter().map(|lane| lane.priority).collect();
+    order.sort_unstable();
+    let cutoff = order[count - 1];
+    let visible: Vec<&HistoryLane> = lanes
+        .iter()
+        .filter(|lane| lane.priority <= cutoff)
+        .collect();
     let lane_height = inner.height as usize / visible.len();
 
     for (index, lane) in visible.iter().enumerate() {
@@ -295,9 +347,16 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
         format!(" {value}"),
         Style::default().fg(lane.color).add_modifier(Modifier::BOLD),
     )));
+    // Rate lanes also name the measured 60 s peak the graph is scaled to.
+    if lane.rate && latest.is_some() && area.height >= 4 {
+        label.push(Line::from(Span::styled(
+            format!(" max {}", compact_rate(history_max(lane.history))),
+            Style::default().fg(MUTED),
+        )));
+    }
     frame.render_widget(
         Paragraph::new(label),
-        Rect::new(area.x, area.y, LANE_LABEL_WIDTH, area.height.min(2)),
+        Rect::new(area.x, area.y, LANE_LABEL_WIDTH, area.height.min(3)),
     );
 
     // Leave one spacer row between lanes when there is room for it.

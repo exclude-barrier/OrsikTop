@@ -13,6 +13,9 @@ use std::time::Duration;
 /// The request path from the request line (`GET /metrics HTTP/1.1`), read up to
 /// the end of the headers. `None` when the peer sends nothing or closes early.
 pub(crate) fn read_request_path(stream: &mut TcpStream) -> Option<String> {
+    // Winsock can inherit nonblocking mode from the listener. The mock reads
+    // a complete request with a timeout, even when accept beats the first write.
+    stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 512];

@@ -13,7 +13,7 @@ use super::widgets::panel_block;
 use super::widgets::{compact_memory, fit_cell, gpu_cell, pad_cell, thread_cell};
 use super::{
     ProcessDisplayRow, ProcessGroup, ProcessHeaderHit, ProcessRowTarget, ProcessRowsHit,
-    ProcessSortKey, UiState, GPU_ACCENT, INNER, MUTED, ORANGE, PROCESS_SELECTED_BG, PROC_ACCENT,
+    ProcessSortKey, UiState, DIVIDER, GPU_ACCENT, MUTED, ORANGE, PROCESS_SELECTED_BG, PROC_ACCENT,
     WHITE, YELLOW,
 };
 use crate::domain::{ProcessIdentity, ProcessStats};
@@ -260,7 +260,7 @@ pub(super) fn draw_processes(
         )
     };
 
-    let block = panel_block(title, PROC_ACCENT);
+    let block = panel_block(title.clone(), PROC_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -631,7 +631,7 @@ pub(super) fn draw_process_scrollbar(
             let in_thumb = row >= thumb_start && row < thumb_start + thumb_len;
             Line::from(Span::styled(
                 if in_thumb { "█" } else { "│" },
-                Style::default().fg(if in_thumb { PROC_ACCENT } else { INNER }),
+                Style::default().fg(if in_thumb { PROC_ACCENT } else { DIVIDER }),
             ))
         })
         .collect::<Vec<_>>();

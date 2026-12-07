@@ -25,7 +25,7 @@ use crate::{
     gpu::new_gpu_provider,
     gpu_map::{map_server_gpus, nvml_compute_gpus, process_render_gpus},
     llama::{LlamaMonitor, LlmStats, UNKNOWN_MODEL_LABEL},
-    providers::nvidia::{discover_mig_children, MigChild},
+    providers::nvidia::{discover_mig_children, init_nvml, MigChild},
     redact::{redact_urls, safe_endpoint},
     system::RealSys,
 };
@@ -86,6 +86,7 @@ pub fn render<S: crate::system::Sys>(
 
     out.push_str("OrsikTop diagnostics\n");
     out.push_str(&format!("  version    : {}\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(&format!("  platform   : {}\n", std::env::consts::OS));
 
     cpu_section(&mut out, sys, logical);
     gpu_section(&mut out, sys, gpu_selector);
@@ -97,6 +98,18 @@ pub fn render<S: crate::system::Sys>(
 
 fn cpu_section(out: &mut String, sys: &impl crate::system::Sys, logical: usize) {
     let topology = detect_topology(logical, sys);
+    #[cfg(windows)]
+    let topology = if sys.is_windows_host() {
+        sysinfo::System::new()
+            .ok()
+            .map(|mut system| {
+                system.refresh_cpu_usage();
+                crate::cpu::windows_cpu_topology(&system)
+            })
+            .unwrap_or(topology)
+    } else {
+        topology
+    };
     out.push_str("CPU\n");
     out.push_str(&format!("  vendor     : {}\n", topology.vendor.label()));
     out.push_str(&format!("  model      : {}\n", topology.model));
@@ -135,6 +148,11 @@ fn kind_short(kind: &CpuCoreKind) -> &'static str {
 }
 
 fn gpu_section(out: &mut String, sys: &impl crate::system::Sys, gpu_selector: &GpuSelector) {
+    if sys.is_windows_host() {
+        out.push_str("GPU discovery (NVIDIA NVML)\n");
+        provider_section(out, &[], gpu_selector);
+        return;
+    }
     let gpus = discover_gpus(sys);
     out.push_str("GPU discovery (DRM sysfs)\n");
     if gpus.is_empty() {
@@ -187,13 +205,21 @@ fn provider_section(
             &stats.name
         };
         out.push_str(&format!("  device     : {name}\n"));
+        if !stats.device.key().is_empty() {
+            out.push_str(&format!("  device ID  : {}\n", stats.device.key()));
+        }
+        out.push_str(&format!(
+            "  VRAM       : {} / {} MiB\n",
+            opt(stats.memory_used_mib.map(|value| format!("{value:.0}"))),
+            opt(stats.memory_total_mib.map(|value| format!("{value:.0}")))
+        ));
         out.push_str(&format!(
             "  utilization: {}  temperature: {}  power: {}\n",
             opt(stats.utilization.map(|u| format!("{u:.0}%"))),
             opt(stats.temperature_c.map(|t| format!("{t:.0}°C"))),
             opt(stats.power_w.map(|p| format!("{p:.1}W")))
         ));
-    } else if !gpus.is_empty() {
+    } else if cfg!(windows) || !gpus.is_empty() {
         out.push_str(&format!(
             "  no sample  : {}\n",
             if stats.error.is_empty() {
@@ -281,7 +307,7 @@ fn llama_section(
     // only attributed while the PID still carries the start time read at
     // discovery, so a reused PID is never mapped to the earlier server.
     let gpus = discover_gpus(sys);
-    let nvml = Nvml::init().ok();
+    let nvml = init_nvml().ok();
     let mig_children = nvml.as_ref().map(discover_mig_children).unwrap_or_default();
     let mapping = server_gpu_mapping(sys, server, &gpus, nvml.as_ref(), &mig_children);
 
@@ -482,7 +508,7 @@ fn run_multi(settings: &config::AppConfig) -> Result<(), Box<dyn std::error::Err
     // Expensive host evidence (DRM discovery + optional NVML) is gathered once
     // and reused for every server, so host queries do not grow per endpoint.
     let gpus = discover_gpus(&RealSys);
-    let nvml = Nvml::init().ok();
+    let nvml = init_nvml().ok();
     let mig_children = nvml.as_ref().map(discover_mig_children).unwrap_or_default();
 
     let entries: Vec<MultiServerEntry> = list

@@ -17,6 +17,32 @@ cargo build --release --locked
 
 For an installed development build, see [Cargo installation](INSTALLATION.md#cargo-installation). Prebuilt release targets and packaging are configured in [`dist-workspace.toml`](../dist-workspace.toml).
 
+### Windows x64 build
+
+Use Rust with the `x86_64-pc-windows-msvc` toolchain and the Visual C++ Build Tools with a Windows SDK. Run from the repository in a PowerShell session where the build tools and Cargo are available.
+
+```powershell
+rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --component rustfmt,clippy
+$env:CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --all-targets --locked -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --all-targets --locked
+cargo +1.99.1-x86_64-pc-windows-msvc build --profile dist --locked
+$binary = './target/x86_64-pc-windows-msvc/dist/orsiktop.exe'
+& $binary diag
+./scripts/package_windows.ps1 -Binary $binary -OutputDirectory ./target/windows-package
+```
+
+The Windows CI job builds and tests the executable without a GPU or inference server. For the live NVIDIA check, start llama.cpp with `--metrics` and run these commands during inference. Run `diag` once without `--server` to also check automatic discovery.
+
+```powershell
+nvidia-smi --query-gpu=name,pci.bus_id,driver_version,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv
+.\orsiktop.exe --server http://127.0.0.1:8080 diag
+.\orsiktop.exe --server http://127.0.0.1:8080
+```
+
+Compare device identity and GPU readings at similar points in the workload. In Windows Terminal, check the process table, throughput, settings save and reload, and terminal restoration on `Esc`. Record metrics the driver does not expose as unavailable.
+
 ## Source map
 
 | Area | Responsibility |

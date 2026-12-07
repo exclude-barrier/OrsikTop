@@ -92,10 +92,9 @@ impl ProcessIdentity {
 /// The kernel recycles PIDs, so a bare PID can name an entirely different
 /// process later. Pairing it with the process start time read at discovery
 /// time lets the GPU-mapping path reject a reused PID immediately, before the
-/// next server resync. `start_time` is raw `/proc/<pid>/stat` field 22 (clock
-/// ticks), so it is compared against a fresh read of the same field without any
-/// unit conversion. That is also why this is a type of its own and not
-/// [`ProcessIdentity`], whose start time is exposed in epoch seconds.
+/// next server resync. `start_time` is Linux `/proc` clock ticks or raw Win32
+/// creation time, so compare it only with a fresh read from the same platform.
+/// [`ProcessIdentity`] uses epoch seconds instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalServerIdentity {
     pub pid: u32,

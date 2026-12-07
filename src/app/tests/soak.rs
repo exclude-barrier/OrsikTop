@@ -310,7 +310,11 @@ fn serve_connection(mut stream: TcpStream, shared: &MockShared) {
         }
         Behavior::MissingTelemetry => {
             if path.contains("/props") {
-                write_response(&mut stream, 200, "application/json", "{}");
+                // A temporarily unavailable endpoint is retried on the next
+                // sample. A 404 or an empty object would be cached for the
+                // 30 s props window: a monitor rebuilt during this phase would
+                // then keep the unknown-model label past the recovery window.
+                write_response(&mut stream, 503, "text/plain", "unavailable");
             } else if path.contains("/metrics") {
                 write_response(
                     &mut stream,

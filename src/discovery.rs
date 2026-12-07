@@ -75,7 +75,7 @@ fn vendor_from_pci_id(id: u16) -> GpuVendor {
 /// `..` above the root clamps to `/`, like the kernel.
 fn resolve_link(base: &Path, target: &str) -> Option<PathBuf> {
     let target_path = Path::new(target);
-    let mut parts: Vec<std::ffi::OsString> = if target_path.is_absolute() {
+    let mut parts: Vec<std::ffi::OsString> = if target_path.has_root() {
         Vec::new()
     } else {
         base.components()
@@ -85,7 +85,7 @@ fn resolve_link(base: &Path, target: &str) -> Option<PathBuf> {
     for component in target_path.components() {
         match component {
             std::path::Component::ParentDir => {
-                if parts.last().is_some_and(|p| p.as_encoded_bytes() != b"/") {
+                if parts.last().is_some_and(|p| Path::new(p) != Path::new("/")) {
                     parts.pop();
                 }
             }

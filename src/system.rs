@@ -19,6 +19,9 @@ pub struct SysEntry {
 }
 
 pub trait Sys {
+    fn is_windows_host(&self) -> bool {
+        false
+    }
     /// Read a text file. `None` if the file is missing or unreadable.
     fn read_to_string(&self, path: &Path) -> Option<String>;
     /// Read a text file, replacing invalid UTF-8 instead of failing. `/proc`
@@ -62,6 +65,11 @@ pub trait Sys {
 pub struct RealSys;
 
 impl Sys for RealSys {
+    fn is_windows_host(&self) -> bool {
+        cfg!(windows)
+    }
+
+    #[cfg(unix)]
     fn char_device_id(&self, path: &Path) -> Option<u64> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let metadata = std::fs::metadata(path).ok()?;
@@ -72,28 +80,28 @@ impl Sys for RealSys {
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
-        std::fs::read_to_string(path).ok()
+        std::fs::read_to_string(host_path(path)?).ok()
     }
 
     fn read_to_string_lossy(&self, path: &Path) -> Option<String> {
-        std::fs::read(path)
+        std::fs::read(host_path(path)?)
             .ok()
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn read_dir(&self, path: &Path) -> Option<Vec<SysEntry>> {
-        let entries = std::fs::read_dir(path).ok()?;
+        let entries = std::fs::read_dir(host_path(path)?).ok()?;
         Some(collect_dir_entries(entries.map(classify_entry)))
     }
 
     fn symlink_target(&self, path: &Path) -> Option<String> {
-        std::fs::read_link(path)
+        std::fs::read_link(host_path(path)?)
             .ok()
             .map(|target| target.to_string_lossy().into_owned())
     }
 
     fn read_dir_names(&self, path: &Path) -> Option<Vec<String>> {
-        let entries = std::fs::read_dir(path).ok()?;
+        let entries = std::fs::read_dir(host_path(path)?).ok()?;
         Some(
             entries
                 .filter_map(Result::ok)
@@ -102,12 +110,25 @@ impl Sys for RealSys {
         )
     }
 
+    #[cfg(unix)]
     fn symlink_target_starts_with(&self, path: &Path, prefix: &[u8]) -> bool {
         use std::os::unix::ffi::OsStrExt;
         std::fs::read_link(path)
             .map(|target| target.as_os_str().as_bytes().starts_with(prefix))
             .unwrap_or(false)
     }
+}
+
+fn host_path(path: &Path) -> Option<&Path> {
+    // Rooted Linux paths would otherwise refer to the current drive on Windows.
+    if cfg!(windows)
+        && ["/proc", "/sys", "/dev"]
+            .iter()
+            .any(|root| path.starts_with(root))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 /// Classify one raw directory entry. A single unreadable entry — or one whose
@@ -131,20 +152,20 @@ fn collect_dir_entries<I: Iterator<Item = io::Result<SysEntry>>>(entries: I) -> 
 #[cfg(test)]
 #[derive(Default)]
 pub struct FixtureSys {
-    files: BTreeMap<String, String>,
-    dirs: BTreeMap<String, Vec<SysEntry>>,
-    symlinks: BTreeMap<String, String>,
-    char_devices: BTreeMap<String, u64>,
+    files: BTreeMap<std::path::PathBuf, String>,
+    dirs: BTreeMap<std::path::PathBuf, Vec<SysEntry>>,
+    symlinks: BTreeMap<std::path::PathBuf, String>,
+    char_devices: BTreeMap<std::path::PathBuf, u64>,
 }
 #[cfg(test)]
 impl FixtureSys {
     pub fn char_device(&mut self, path: &str, device_id: u64) -> &mut Self {
-        self.char_devices.insert(path.to_string(), device_id);
+        self.char_devices.insert(path.into(), device_id);
         self
     }
 
     pub fn file(&mut self, path: &str, content: impl Into<String>) -> &mut Self {
-        self.files.insert(path.to_string(), content.into());
+        self.files.insert(path.into(), content.into());
         self
     }
 
@@ -155,19 +176,16 @@ impl FixtureSys {
         is_dir: bool,
         is_symlink: bool,
     ) -> &mut Self {
-        self.dirs
-            .entry(path.to_string())
-            .or_default()
-            .push(SysEntry {
-                name: name.to_string(),
-                is_dir,
-                is_symlink,
-            });
+        self.dirs.entry(path.into()).or_default().push(SysEntry {
+            name: name.to_string(),
+            is_dir,
+            is_symlink,
+        });
         self
     }
 
     pub fn symlink(&mut self, path: &str, target: &str) -> &mut Self {
-        self.symlinks.insert(path.to_string(), target.to_string());
+        self.symlinks.insert(path.into(), target.to_string());
         self
     }
 }
@@ -176,30 +194,25 @@ impl Sys for FixtureSys {
     fn char_device_id(&self, path: &Path) -> Option<u64> {
         let mut path = path.to_path_buf();
         for _ in 0..16 {
-            let key = path.to_string_lossy();
-            if let Some(id) = self.char_devices.get(key.as_ref()) {
+            if let Some(id) = self.char_devices.get(&path) {
                 return Some(*id);
             }
-            let target = self.symlinks.get(key.as_ref())?;
+            let target = self.symlinks.get(&path)?;
             path = path.parent().unwrap_or(Path::new(".")).join(target);
         }
         None
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
-        self.files
-            .get(&path.to_string_lossy().into_owned())
-            .cloned()
+        self.files.get(path).cloned()
     }
 
     fn read_dir(&self, path: &Path) -> Option<Vec<SysEntry>> {
-        self.dirs.get(&path.to_string_lossy().into_owned()).cloned()
+        self.dirs.get(path).cloned()
     }
 
     fn symlink_target(&self, path: &Path) -> Option<String> {
-        self.symlinks
-            .get(&path.to_string_lossy().into_owned())
-            .cloned()
+        self.symlinks.get(path).cloned()
     }
 }
 #[cfg(test)]
@@ -207,6 +220,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn real_character_device_identity_rejects_regular_files_and_follows_fds() {
         use std::os::fd::AsRawFd;
@@ -334,6 +348,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn real_symlink_target_starts_with_compares_raw_prefix() {
         use std::os::unix::fs::symlink;
@@ -368,6 +383,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn default_and_real_naht_methods_agree_on_equivalent_data() {
         use std::os::unix::fs::symlink;

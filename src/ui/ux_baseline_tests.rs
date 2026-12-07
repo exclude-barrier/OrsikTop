@@ -1,47 +1,44 @@
-//! CFA-58 (CFA-39-U1): TestBackend-Baseline des Ist-Zustands der
-//! Multi-Server-Auswahl (`draw_server_selector`) für die Bewertungspunkte
-//! 3.3 (Messalter / „veraltete Daten") und 3.1 (Anzeige des Server-Limits)
-//! aus `docs/UX_EVALUATION.md`.
+//! CFA-58 (CFA-39-U1): TestBackend baseline of the current state of the
+//! multi-server selector (`draw_server_selector`) for evaluation points 3.3
+//! (sample age / "stale data") and 3.1 (displaying the server limit) in
+//! `docs/UX_EVALUATION.md`.
 //!
-//! Reine Testarbeit: Diese Tests ändern kein Produktverhalten und bewerten
-//! keine UX — sie pinsen ausschließlich das *aktuell tatsächlich gerenderte*
-//! Verhalten, damit die Ist-Zustandsaussagen der CFA-39-Bewertung durch
-//! echte, deterministische Gates belegt sind.
+//! Pure test work: these tests change no product behavior and rate no UX —
+//! they pin only what is *actually rendered today*, so the current-state
+//! claims of the CFA-39 evaluation are backed by real, deterministic gates.
 //!
-//! Abgedeckte Nachweise:
-//! 1. Ein nicht antwortender/offline Server zeigt sein Messalter als
-//!    „… ago" (Spaltenprüfung der Detailzeile), nie einen erfundenen
-//!    Zahlenwert.
-//! 2. Ein nie antwortender Server erfindet keine Aktualität: kein „0 ms",
-//!    kein „S 0/0" — die Alters- und Slot-Zellen bleiben „—".
-//! 3. Bei mehr als 16 konfigurierten Endpunkten zeigt der Selektor den
-//!    Block „NOT MONITORED · server limit reached (N)" mit exakter Zählung,
-//!    listet die nicht überwachten Endpunkte namentlich und der überwachte
-//!    Teil (alle 16 Server) bleibt vollständig sichtbar.
+//! Covered proofs:
+//! 1. A server that is not answering (offline) shows its sample age as
+//!    "… ago" (column check of the detail row), never an invented number.
+//! 2. A server that never answered invents no freshness: no "0 ms", no
+//!    "S 0/0" — the age and slot cells stay "—".
+//! 3. With more than 16 configured endpoints the selector shows the block
+//!    "NOT MONITORED · server limit reached (N)" with the exact count, names
+//!    every unmonitored endpoint, and the monitored part (all 16 servers)
+//!    stays fully visible.
 //!
-//! Bereits bestehende Abdeckung (wird referenziert, nicht dupliziert, alle
-//! in `src/ui.rs mod tests`):
-//! - `server_selector_shows_measurement_age_and_interval` (Zeile ~2713):
-//!   „2.4 s ago" für einen stale Server, „—" für einen nie gemessenen Server.
-//! - `server_selector_renders_unavailable_slots_without_a_fake_zero`
-//!   (~2409): „S —/—" statt erfundenem „S 0/0" bei verbundenem,
-//!   metrics-only Server.
-//! - `server_selector_keeps_the_not_monitored_block_visible_when_scrolled`
-//!   (~2506) und `server_selector_overflow_continuation_counts_missing_entries_exactly`
-//!   (~2964): Overflow-Block bleibt beim Scrollen sichtbar; die
-//!   Fortsetzungszählung „… N more not monitored" ist exakt.
+//! Existing coverage (referenced, not duplicated, all in `src/ui/` tests):
+//! - `server_selector_shows_measurement_age_and_interval`:
+//!   "2.4 s ago" for a stale server, "—" for a never-measured server.
+//! - `server_selector_renders_unavailable_slots_without_a_fake_zero`:
+//!   "S —/—" instead of an invented "S 0/0" for a connected,
+//!   metrics-only server.
+//! - `server_selector_keeps_the_not_monitored_block_visible_when_scrolled` and
+//!   `server_selector_overflow_continuation_counts_missing_entries_exactly`:
+//!   the overflow block stays visible while scrolling; the continuation count
+//!   "… N more not monitored" is exact.
 //!
-//! Deterministisch: reines `ratatui::backend::TestBackend`, keine
-//! Netzzugriffe, keine echten Inferenzserver, keine Zeitabhängigkeit
-//! (alle Alter werden als feste `age_ms`-Werte in die Fixture geschrieben).
+//! Deterministic: plain `ratatui::backend::TestBackend`, no network access, no
+//! real inference servers, no time dependence (every age is written into the
+//! fixture as a fixed `age_ms`).
 
 use super::{draw_server_selector, ServerSummary};
 use crate::domain::ServerSpec;
 use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 
-/// Render den Selektor und liefert den Buffer zeilenweise, damit pro Server
-/// die konkrete Detailzeile (Slots, CTX, tok/s, Messalter) geprüft werden
-/// kann — nicht nur „irgendwo im Popup".
+/// Render the selector and return the buffer row by row, so each server's
+/// concrete detail row (slots, CTX, tok/s, sample age) can be checked — not
+/// just "somewhere in the popup".
 fn render_selector_rows(servers: &[ServerSummary], selected: &str, area: Rect) -> Vec<String> {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -58,7 +55,7 @@ fn render_selector_rows(servers: &[ServerSummary], selected: &str, area: Rect) -
         .collect()
 }
 
-/// Render den Selektor mit Overflow-Liste als zusammenhängenden Text.
+/// Render the selector with the overflow list as one contiguous string.
 fn render_selector_text(
     servers: &[ServerSummary],
     selected: &str,
@@ -79,9 +76,8 @@ fn render_selector_text(
         .collect()
 }
 
-/// Fixture: Server mit fest vorgegebenem Messalter (`age_ms`), ohne
-/// Intervall-EMA, damit deterministisch der Alterszweig
-/// („nicht antwortend → Alter ago") getroffen wird.
+/// Fixture: a server with a fixed sample age (`age_ms`) and no interval EMA,
+/// so the "not answering -> age ago" branch is hit deterministically.
 fn offline_with_age(key: &str, age_ms: u64) -> ServerSummary {
     ServerSummary {
         key: key.to_string(),
@@ -93,8 +89,8 @@ fn offline_with_age(key: &str, age_ms: u64) -> ServerSummary {
     }
 }
 
-/// Die Detailzeile des Selektoreintrags mit Label `label` (Zeile nach der
-/// Kopfzeile, in der das Label an der Marker-/Label-Spalte steht).
+/// The detail row of the selector entry labelled `label` (the row after the
+/// header row that carries the label in the marker/label column).
 fn detail_row<'a>(rows: &'a [String], label: &str) -> &'a str {
     let pos = rows
         .iter()
@@ -108,64 +104,64 @@ fn detail_row<'a>(rows: &'a [String], label: &str) -> &'a str {
                     && chars[start - 1] == ' '
             })
         })
-        .unwrap_or_else(|| panic!("kein Selektoreintrag für {label}: {rows:?}"));
+        .unwrap_or_else(|| panic!("no selector entry for {label}: {rows:?}"));
     rows.get(pos + 1)
         .map(String::as_str)
-        .unwrap_or_else(|| panic!("Detailzeile zu {label} fehlt: {rows:?}"))
+        .unwrap_or_else(|| panic!("detail row for {label} is missing: {rows:?}"))
 }
 
-/// Der Inhalt einer Detailzeile ohne Popup-Border (`│`) und Padding, damit
-/// eine Enden-Prüfung die tatsächlich letzte gedruckte Zelle trifft und
-/// nicht die Rahmenlinie.
+/// The content of a detail row without the popup border (`│`) and padding, so
+/// an end-of-row check hits the last cell actually printed instead of the
+/// border line.
 fn detail_tail(row: &str) -> String {
     row.trim_end().trim_end_matches('│').trim_end().to_string()
 }
 
-/// Nachweis 1: Ein offline Server (letzte erfolgreiche Messung bekannt,
-/// antwortet gerade nicht) zeigt sein Messalter als „… ago" in der
-/// Detailzeile — bei Sekunden- und Minutenformat — und nie einen
-/// erfundenen Zahlenwert wie „0 ms".
+/// Proof 1: an offline server (last successful measurement known, currently
+/// not answering) shows its sample age as "… ago" in the detail row — in both
+/// the seconds and the minutes format — and never an invented value like
+/// "0 ms".
 #[test]
 fn baseline_offline_server_shows_age_as_ago_never_a_fabricated_value() {
     let area = Rect::new(0, 0, 80, 20);
     let servers = vec![
-        offline_with_age("offsec", 45_000), // → „45.0 s ago"
-        offline_with_age("offmin", 75_000), // → „1m 15s ago"
+        offline_with_age("offsec", 45_000), // -> "45.0 s ago"
+        offline_with_age("offmin", 75_000), // -> "1m 15s ago"
     ];
     let rows = render_selector_rows(&servers, "offsec", area);
 
     let offsec_detail = detail_row(&rows, "offsec");
     assert!(
         offsec_detail.contains("45.0 s ago"),
-        "offline-Server muss sein Messalter als '45.0 s ago' zeigen: {rows:?}"
+        "an offline server must show its sample age as '45.0 s ago': {rows:?}"
     );
     assert!(
         detail_tail(offsec_detail).ends_with("ago"),
-        "die Alterszelle muss mit 'ago' enden (kein erfundener Wert dahinter): {offsec_detail:?}"
+        "the age cell must end with 'ago' (no invented value behind it): {offsec_detail:?}"
     );
 
     let offmin_detail = detail_row(&rows, "offmin");
     assert!(
         offmin_detail.contains("1m 15s ago"),
-        "Minutenformat des Messalters fehlt: {rows:?}"
+        "the minutes format of the sample age is missing: {rows:?}"
     );
     assert!(
         detail_tail(offmin_detail).ends_with("ago"),
-        "Alterszelle muss mit 'ago' enden: {offmin_detail:?}"
+        "the age cell must end with 'ago': {offmin_detail:?}"
     );
 
     let text: String = rows.join("\n");
     assert!(
         !text.contains("0 ms"),
-        "offline Server darf kein erfundenes '0 ms' zeigen: {text}"
+        "an offline server must not show an invented '0 ms': {text}"
     );
 }
 
-/// Nachweis 2: Ein nie antwortender Server (`age_ms = None`, kein `/slots`,
-/// keine Telemetrie) erfindet keine Aktualität und keine Kapazität:
-/// Alterszelle „—", Slots „—/—", kein „0 ms" und kein „S 0/0" anywhere.
-/// (Die Phase-Zelle „—" statt geratenem „IDLE" pinnt bereits
-/// `server_selector_shows_activity_phase_per_server` in `src/ui.rs`.)
+/// Proof 2: a server that never answered (`age_ms = None`, no `/slots`, no
+/// telemetry) invents neither freshness nor capacity: age cell "—", slots
+/// "—/—", no "0 ms" and no "S 0/0" anywhere. (The phase cell "—" instead of a
+/// guessed "IDLE" is already pinned by
+/// `server_selector_shows_activity_phase_per_server`.)
 #[test]
 fn baseline_never_answering_server_fabricates_no_freshness_or_counts() {
     let area = Rect::new(0, 0, 80, 20);
@@ -181,27 +177,26 @@ fn baseline_never_answering_server_fabricates_no_freshness_or_counts() {
 
     assert!(
         detail.contains("S —/—"),
-        "unbekannte Slots müssen '—/—' bleiben, nicht '0/0': {rows:?}"
+        "unknown slots must stay '—/—', not '0/0': {rows:?}"
     );
     assert!(
         detail_tail(detail).ends_with('—'),
-        "die Alterszelle eines nie antwortenden Servers muss '—' sein: {detail:?}"
+        "the age cell of a server that never answered must be '—': {detail:?}"
     );
 
     let text: String = rows.join("\n");
-    assert!(!text.contains("0 ms"), "erfundenes '0 ms': {text}");
-    assert!(!text.contains("S 0/0"), "erfundene Slots 'S 0/0': {text}");
+    assert!(!text.contains("0 ms"), "invented '0 ms': {text}");
+    assert!(!text.contains("S 0/0"), "invented slots 'S 0/0': {text}");
 }
 
-/// Nachweis 3: 16 überwachte Server + 4 konfigurierte, aber nicht
-/// überwachte Endpunkte (`MAX_MONITORED_SERVERS = 16`): Der Selektor zeigt
-/// den Block „NOT MONITORED · server limit reached (4)" mit exakter Zählung,
-/// listet jeden nicht überwachten Endpunkt namentlich, und alle 16
-/// überwachten Server bleiben vollständig sichtbar.
-/// (Dass der Block beim Scrollen angepinnt bleibt und die
-/// Fortsetzungszählung exakt ist, pinnt bereits
-/// `server_selector_keeps_the_not_monitored_block_visible_when_scrolled`
-/// bzw. `server_selector_overflow_continuation_counts_missing_entries_exactly`.)
+/// Proof 3: 16 monitored servers plus 4 configured-but-unmonitored endpoints
+/// (`MAX_MONITORED_SERVERS = 16`): the selector shows the block "NOT MONITORED
+/// · server limit reached (4)" with the exact count, names every unmonitored
+/// endpoint, and all 16 monitored servers stay fully visible. (That the block
+/// stays pinned while scrolling and that the continuation count is exact is
+/// already pinned by
+/// `server_selector_keeps_the_not_monitored_block_visible_when_scrolled` and
+/// `server_selector_overflow_continuation_counts_missing_entries_exactly`.)
 #[test]
 fn baseline_overflow_shows_server_limit_block_with_exact_count_and_keeps_monitored_list() {
     let servers: Vec<ServerSummary> = (0..16)
@@ -224,37 +219,37 @@ fn baseline_overflow_shows_server_limit_block_with_exact_count_and_keeps_monitor
         })
         .collect();
 
-    // 80x44: Popup-Höhe 40, inner 38; Overflow-Block (5 Zeilen) ist
-    // angepinnt, die Serverliste (32 Zeilen) passt vollständig in den
-    // Viewport — der überwachte Teil bleibt also vollständig sichtbar.
+    // 80x44: popup height 40, inner 38; the overflow block (5 rows) is pinned
+    // and the server list (32 rows) fits the viewport completely, so the
+    // monitored part stays fully visible.
     let area = Rect::new(0, 0, 80, 44);
     let text = render_selector_text(&servers, "s00", &overflow, area);
 
     assert!(
         text.contains("NOT MONITORED · server limit reached (4)"),
-        "Overflow-Header mit exakter Zählung fehlt:\n{text}"
+        "the overflow header with the exact count is missing:\n{text}"
     );
     for i in 11..15 {
         let endpoint = format!("10.0.0.{i}:8080");
         assert!(
             text.contains(&endpoint),
-            "nicht überwachter Endpunkt {endpoint} muss namentlich gelistet sein:\n{text}"
+            "unmonitored endpoint {endpoint} must be listed by name:\n{text}"
         );
     }
     assert_eq!(
         text.matches("not monitored — limit reached").count(),
         4,
-        "jeder der 4 Overflow-Endpunkte muss als nicht überwacht markiert sein:\n{text}"
+        "each of the 4 overflow endpoints must be marked as unmonitored:\n{text}"
     );
     for i in 0..16 {
         let label = format!("s{i:02}");
         assert!(
             text.contains(&label),
-            "überwachter Server {label} muss weiterhin sichtbar sein:\n{text}"
+            "monitored server {label} must remain visible:\n{text}"
         );
     }
     assert!(
         text.contains("1/16"),
-        "Positionsindikator muss die 16 überwachten Server ausweisen:\n{text}"
+        "the position indicator must report the 16 monitored servers:\n{text}"
     );
 }

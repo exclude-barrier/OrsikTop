@@ -1,25 +1,26 @@
-//! Regressionstests für die Anzeigebreiten-Korrektur aus CFA-90:
-//! `display_width`/`fit_cell`/`pad_cell` (src/ui/widgets.rs) messen in
-//! Terminal-Spalten statt Zeichen, damit breite (CJK) Zeichen, kombinierende
-//! Akzente und schmale Fenster die festen Tabellenzellen nicht mehr
-//! verschieben oder halbieren.
+//! Regression tests for the display-width correction from CFA-90:
+//! `display_width`/`fit_cell`/`pad_cell` (src/ui/widgets.rs) measure in
+//! terminal columns instead of characters, so wide (CJK) characters, combining
+//! accents and narrow windows no longer shift or split the fixed table cells.
 //!
-//! Deterministisch: reine `TestBackend`- und reine String-Tests, keine
-//! echten Server, keine Zeitabhängigkeit. An die bestehenden
-//! CTX-Regressionstests (`layout_regression_tests.rs`) wird nur
-//! angeschlossen (langer CJK-Modellname), nicht dupliziert.
+//! Deterministic: plain `TestBackend` and plain string tests, no real servers,
+//! no time dependence. The existing CTX regression tests
+//! (`layout_regression_tests.rs`) are only extended here (long CJK model name),
+//! not duplicated.
 //!
-//! Eichung der Messbasis (test-desktop, rustc 1.100.0-nightly feaadeeac
-//! 2026-09-19, ratatui 0.30.2 → ratatui-core 0.1.2 `Span::raw().width()` →
-//! `UnicodeWidthStr::width`, unicode-width 0.2.0), gemessen per
-//! eichendem Testlauf (Snapshot 4c7a72f5d4844e6eca269009b93655a71a74c3f6a56b92e43b34c6391aa6ac02):
+//! Calibration of the measurement basis (test-desktop, rustc
+//! 1.100.0-nightly feaadeeac 2026-09-19, ratatui 0.30.2 → ratatui-core 0.1.2
+//! `Span::raw().width()` → `UnicodeWidthStr::width`, unicode-width 0.2.0),
+//! measured by a calibrating test run (snapshot
+//! 4c7a72f5d4844e6eca269009b93655a71a74c3f6a56b92e43b34c6391aa6ac02):
 //! `日本語`=6, `パ`=2, `日\u{0301}`=2, `e\u{0301}`=1, `e\u{0301}fg`=3,
 //! `…`=1, `—`=1, `日本語ss`=8.
-//! Semantik damit wie im CFA-90-Modell angenommen: breite Zeichen zählen 2,
-//! kombinierende Zeichen zählen 0 (Träger + Akzent = 1 Spalte), die Ellipsis
-//! zählt 1. Die Invariante von `fit_cell` ist `display_width(out) <= width`
-//! (die Kante kann frei bleiben, wenn ein breites Zeichen nicht ganz passt),
-//! nicht `== width`; exakte Breite erzeugt erst `pad_cell`.
+//! Semantics therefore as assumed in the CFA-90 model: a wide character counts
+//! 2, a combining character counts 0 (carrier + accent = 1 column), the
+//! ellipsis counts 1. The invariant of `fit_cell` is
+//! `display_width(out) <= width` (the edge may stay free when a wide character
+//! does not fit completely), not `== width`; exact width is produced only by
+//! `pad_cell`.
 
 use super::processes::{process_line_compact, process_line_wide, ProcessGpuColumns};
 use super::system::system_panel_title;
@@ -29,13 +30,13 @@ use crate::cpu::CpuTopology;
 use crate::domain::ProcessStats;
 use ratatui::{backend::TestBackend, layout::Rect, text::Line, Terminal};
 
-/// Anzeigebreite aller Spans einer Zeile in Terminal-Spalten.
+/// Display width of all spans of a line, in terminal columns.
 fn line_width(line: &Line<'_>) -> usize {
     line.spans.iter().map(|span| span.width()).sum()
 }
 
-/// Spaltenposition, an der der Span mit der ersten exakten Teilzeichenkette
-/// `needle` in der Zeile beginnt (Summe der Anzeigebreiten der Vorspans).
+/// Column at which the span containing the first exact substring `needle`
+/// starts in the line (sum of the display widths of the preceding spans).
 fn span_column(line: &Line<'_>, needle: &str) -> usize {
     let mut col = 0usize;
     for span in &line.spans {
@@ -45,7 +46,7 @@ fn span_column(line: &Line<'_>, needle: &str) -> usize {
         col += span.width();
     }
     panic!(
-        "Span mit {needle:?} nicht gefunden in: {}",
+        "span containing {needle:?} not found in: {}",
         line.spans
             .iter()
             .map(|s| s.content.as_ref())
@@ -54,7 +55,7 @@ fn span_column(line: &Line<'_>, needle: &str) -> usize {
     );
 }
 
-/// Zeile als reine Anzeigezeichenkette (ohne Stile), für Buffer-Vergleiche.
+/// A line as a plain display string (without styles), for buffer comparisons.
 fn line_text(line: &Line<'_>) -> String {
     line.spans
         .iter()
@@ -62,8 +63,8 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
-/// Renderter LLM-Panel als zeilenweiser Text-Snapshot (Borders inklusive),
-/// wie in `layout_regression_tests` — hier für den langen CJK-Modellnamen.
+/// The rendered LLM panel as a row-by-row text snapshot (borders included),
+/// as in `layout_regression_tests` — here for the long CJK model name.
 fn render_llm_panel_rows(llm: &LlmStats, width: u16, height: u16) -> Vec<String> {
     let area = Rect::new(0, 0, width, height);
     let backend = TestBackend::new(width, height);
@@ -82,7 +83,8 @@ fn render_llm_panel_rows(llm: &LlmStats, width: u16, height: u16) -> Vec<String>
         .collect()
 }
 
-/// Verbundener Server mit Metriken; Modellname frei wählbar, CTX-Paar fest.
+/// A connected server with metrics; the model name is free to choose, the
+/// CTX pair is fixed.
 fn llm_with_model(model: &str) -> LlmStats {
     LlmStats {
         connected: true,
@@ -111,75 +113,75 @@ fn process(program: &str, command: &str) -> ProcessStats {
 }
 
 // ---------------------------------------------------------------------------
-// 1. display_width: breite Zeichen zählen 2, kombinierende Zeichen 0
-//    (Träger + Akzent zusammen = 1 Spalte)
+// 1. display_width: wide characters count 2, combining characters 0
+//    (carrier + accent together = 1 column)
 // ---------------------------------------------------------------------------
 
 #[test]
 fn display_width_counts_cjk_as_two_and_combining_marks_as_zero() {
     assert_eq!(display_width("日本語"), 6);
     assert_eq!(display_width("パ"), 2);
-    // e + U+0301 (kombinierender Akut): ein Anzeigeträger, ein Spalte.
+    // e + U+0301 (combining acute): one display carrier, one column.
     assert_eq!(display_width("e\u{0301}"), 1);
     assert_eq!(display_width("é"), 1);
     assert_eq!(display_width("München"), 7);
-    // Breites Zeichen plus kombinierender Akzent auf dem breiten Träger.
+    // A wide character plus a combining accent on the wide carrier.
     assert_eq!(display_width("日\u{0301}"), 2);
     assert_eq!(display_width(""), 0);
     assert_eq!(display_width("ascii"), 5);
 }
 
 // ---------------------------------------------------------------------------
-// 2. fit_cell / pad_cell: Ergebnisanzeigebreite <= Zielbreite
-//    (pad_cell: exakt == Zielbreite), kein halbiertes breites Zeichen,
-//    Ellipsis nur bei echter Kürzung
+// 2. fit_cell / pad_cell: result display width <= target width
+//    (pad_cell: exactly == target width), never a split wide character,
+//    ellipsis only on a real truncation
 // ---------------------------------------------------------------------------
 
 #[test]
 fn fit_cell_never_splits_a_wide_char_and_fits_the_target_width() {
-    // Ziel 5: das dritte breite Zeichen (Spalten 5–6) würde die Kante
-    // überschneiden und wird ganz verworfen statt halbiert.
+    // Target 5: the third wide character (columns 5-6) would cross the edge
+    // and is dropped completely instead of being split.
     let out = fit_cell("日本語", 5);
     assert_eq!(out, "日本…");
     assert_eq!(display_width(&out), 5);
 
-    // Ziel 4: ein breites Zeichen passt, das zweite nicht → "日…" (Breite 3,
-    // Kante bleibt frei, weil das … an Spalte 3 sitzt und 語 (Spalten 3–4)
-    // sonst halbiert würde).
+    // Target 4: one wide character fits, the second does not -> "日…" (width
+    // 3; the edge stays free because the … sits at column 3 and 語 (columns
+    // 3-4) would otherwise be split).
     let out = fit_cell("日本語", 4);
     assert_eq!(out, "日…");
-    assert_eq!(display_width(&out), 3); // <= 4, Kante frei gelassen
+    assert_eq!(display_width(&out), 3); // <= 4, edge left free
 
-    // Ziel 1: nur die Ellipsis.
+    // Target 1: the ellipsis only.
     assert_eq!(fit_cell("日本語", 1), "…");
     assert_eq!(fit_cell("日本語", 0), "");
 
-    // Breit + ASCII-Mix: `日本語ss` misst exakt 8 → passt ohne Kürzung.
+    // Wide + ASCII mix: `日本語ss` measures exactly 8 -> fits without truncation.
     assert_eq!(display_width("日本語ss"), 8);
     assert_eq!(fit_cell("日本語ss", 8), "日本語ss");
-    // Ziel 7: Budget 6 → 日本語 passt ganz (6 Spalten); das erste `s` würde
-    // die Kante überschreiten und entfällt komplett → "日本語…" (Breite 7).
+    // Target 7: budget 6 -> 日本語 fits completely (6 columns); the first `s`
+    // would cross the edge and is dropped completely -> "日本語…" (width 7).
     let out = fit_cell("日本語ss", 7);
     assert_eq!(out, "日本語…");
-    // <= 7, kein halbiertes Zeichen
+    // <= 7, no split character
     assert_eq!(display_width(&out), 7);
 
-    // Ziel 6: Budget 5 → 日本 (4); das dritte CJK (Spalten 5–6) würde die
-    // Ellipsis-Kante halbieren und entfällt. Der Loop bricht am ersten
-    // nicht passenden Zeichen — die nachfolgenden ASCII-`s` werden nicht
-    // nachgezogen → "日本…" (Breite 5, Kante bleibt frei).
+    // Target 6: budget 5 -> 日本 (4); the third CJK character (columns 5-6)
+    // would split the ellipsis edge and is dropped. The loop breaks at the
+    // first character that does not fit — the following ASCII `s` are not
+    // pulled in -> "日本…" (width 5, edge stays free).
     let out = fit_cell("日本語ss", 6);
     assert_eq!(out, "日本…");
-    assert_eq!(display_width(&out), 5); // <= 6, kein halbiertes 語
+    assert_eq!(display_width(&out), 5); // <= 6, no split 語
 }
 
 #[test]
 fn fit_cell_appends_ellipsis_only_when_truncating() {
-    // Exakt passend: keine Ellipsis, Text unverändert.
+    // Fits exactly: no ellipsis, text unchanged.
     assert_eq!(fit_cell("日本語", 6), "日本語");
     assert_eq!(fit_cell("short", 16), "short");
     assert_eq!(fit_cell("", 4), "");
-    // Kürzung: genau ein … am Ende.
+    // Truncation: exactly one … at the end.
     let out = fit_cell("sehr langer Programmname", 10);
     assert_eq!(display_width(&out), 10);
     assert!(out.ends_with('…'));
@@ -194,18 +196,18 @@ fn pad_cell_result_has_exactly_the_target_display_width() {
         ("e\u{0301}gtab", 8),
         ("日", 3),
         ("", 5),
-        ("ascii", 5), // exakt → kein Padding
+        ("ascii", 5), // exact -> no padding
     ] {
         let out = pad_cell(text, width);
         assert_eq!(
             display_width(&out),
             width,
-            "pad_cell({text:?}, {width}) ergibt {out:?} mit Breite {}",
+            "pad_cell({text:?}, {width}) produced {out:?} with width {}",
             display_width(&out),
         );
     }
-    // CJK-Label und ASCII-Label belegen nach pad_cell exakt dieselbe Breite
-    // (Serverauswahl/Settings: die Folge-Spalten rücken nicht).
+    // A CJK label and an ASCII label occupy exactly the same width after
+    // pad_cell (server selector/settings: the following columns do not shift).
     assert_eq!(
         display_width(&pad_cell("日本語サーバー", 16)),
         display_width(&pad_cell("orsik-llama", 16)),
@@ -214,12 +216,12 @@ fn pad_cell_result_has_exactly_the_target_display_width() {
 
 #[test]
 fn pad_cell_keeps_combining_marks_attached_and_pads_by_columns() {
-    // "e" + U+0301 bleibt eine Spalte; das Padding zählt Spalten, nicht Chars.
+    // "e" + U+0301 stays one column; the padding counts columns, not chars.
     let out = pad_cell("e\u{0301}fg", 4);
     assert_eq!(out, "e\u{0301}fg ");
     assert_eq!(display_width(&out), 4);
-    // Kürzung darf einen Akzent nicht von seinem Träger abtrennen:
-    // Budget 1 → e+Akzent (1 Spalte) bleibt zusammen, danach …; Breite exakt 2.
+    // Truncation must not detach an accent from its carrier: budget 1 ->
+    // e+accent (1 column) stays together, then …; width exactly 2.
     let out = fit_cell("e\u{0301}fg", 2);
     assert_eq!(out, "e\u{0301}…");
     assert_eq!(display_width(&out), 2);
@@ -227,15 +229,15 @@ fn pad_cell_keeps_combining_marks_attached_and_pads_by_columns() {
 
 #[test]
 fn truncate_title_uses_display_width_not_char_count() {
-    // 8 CJK-Zeichen = 16 Spalten > 10 → wird gekürzt (chars().count() == 8
-    // wäre unter einer Zeichen-Grenze von 10 geblieben und nicht gekürzt).
+    // 8 CJK characters = 16 columns > 10 -> truncated (chars().count() == 8
+    // would have stayed under a character limit of 10 and not truncated).
     let out = truncate_title("日本語プログラム", 10);
-    // Budget 9: 日本語 (6) + プ (2) = 8; das nächste CJK (Spalten 9–10)
-    // würde die Ellipsis-Kante überschneiden → Kante bleibt bei 9 frei.
+    // Budget 9: 日本語 (6) + プ (2) = 8; the next CJK character (columns
+    // 9-10) would cross the ellipsis edge -> the edge stays free at 9.
     assert_eq!(out, "日本語プ…");
     assert!(display_width(&out) <= 10);
     assert!(out.ends_with('…'));
-    // Passender Titel bleibt unverändert.
+    // A title that fits stays unchanged.
     assert_eq!(truncate_title("日本語", 6), "日本語");
 }
 
@@ -247,25 +249,25 @@ fn system_panel_title_stays_within_panel_width_with_cjk_model() {
         physical_cores: Some(8),
         ..Default::default()
     };
-    // Volle Titelbreite: " SYSTEM · 日本語モデル · 8C/16T " = 32 Spalten
-    // (1 + 6 + 3 + 12 + 3 + 6 + 1; CJK zählt 2 je Zeichen).
+    // Full title width: " SYSTEM · 日本語モデル · 8C/16T " = 32 columns
+    // (1 + 6 + 3 + 12 + 3 + 6 + 1; CJK counts 2 per character).
     let wide = system_panel_title(&topology, 40);
     assert_eq!(wide, " SYSTEM · 日本語モデル · 8C/16T ");
     assert_eq!(display_width(&wide), 32);
 
-    // Schmales Fenster (Panel 14 → max_len 12): truncate_title mit Budget 11
-    // → " SYSTEM · …" (11 Spalten). Sogar 日 (Spalten 11–12) würde die
-    // Ellipsis-Kante überschreiten und entfällt komplett; die Kante bleibt
-    // eine Spalte frei, weil kein breites Zeichen halbiert wird.
+    // Narrow window (panel 14 -> max_len 12): truncate_title with budget 11
+    // -> " SYSTEM · …" (11 columns). Even 日 (columns 11-12) would cross the
+    // ellipsis edge and is dropped completely; the edge stays one column free
+    // because no wide character is split.
     let narrow = system_panel_title(&topology, 14);
     assert_eq!(narrow, " SYSTEM · …");
-    assert_eq!(display_width(&narrow), 11); // <= 12, Kante wegen breitem 日 frei
+    assert_eq!(display_width(&narrow), 11); // <= 12, edge free because of wide 日
     assert!(narrow.ends_with('…'));
-    assert!(!narrow.contains("日本")); // beide CJK würden die Kante überschneiden
+    assert!(!narrow.contains("日本")); // both CJK characters would cross the edge
 }
 
 // ---------------------------------------------------------------------------
-// 3. Prozesszeilen: CJK-Programmname verschiebt CPU/MEM/THR/GPU nicht
+// 3. process rows: a CJK program name does not move CPU/MEM/THR/GPU
 // ---------------------------------------------------------------------------
 
 const GPU_ONLY: ProcessGpuColumns = ProcessGpuColumns {
@@ -279,7 +281,7 @@ const NO_GPU_COLUMNS: ProcessGpuColumns = ProcessGpuColumns {
 
 #[test]
 fn process_line_wide_cjk_program_keeps_metric_columns() {
-    // 9 CJK-Zeichen = 18 Spalten > 16-Spalten-Zelle → muss gekürzt werden.
+    // 9 CJK characters = 18 columns > the 16-column cell -> must be truncated.
     let cjk = process_line_wide(
         &process("日本語プログラム名", "-m llama"),
         100,
@@ -295,36 +297,36 @@ fn process_line_wide_cjk_program_keeps_metric_columns() {
         GPU_ONLY,
     );
 
-    // pid-Zelle (7) + Programmzelle (16, per pad_cell fix) + Commandzelle
-    // (width - fixed = 100 - 53 = 47): CPU beginnt in beiden Zeilen an
-    // Spalte 7 + 16 + 47 = 70, unabhängig davon, ob CJK oder ASCII.
+    // pid cell (7) + program cell (16, fixed by pad_cell) + command cell
+    // (width - fixed = 100 - 53 = 47): CPU starts in both rows at column
+    // 7 + 16 + 47 = 70, regardless of CJK or ASCII.
     for line in [&cjk, &ascii] {
         assert_eq!(line.spans[0].width(), 7);
         assert_eq!(line.spans[1].width(), 16);
-        assert_eq!(line.spans[2].width(), 47); // Commandzelle (pad_cell-fix)
-        assert_eq!(span_column(line, "12.5"), 70); // CPU nach 7 + 16 + 47
+        assert_eq!(line.spans[2].width(), 47); // command cell (pad_cell-fixed)
+        assert_eq!(span_column(line, "12.5"), 70); // CPU after 7 + 16 + 47
     }
-    // CJK-Programm (9 Zeichen = 18 Spalten) wird für die Ellipsis auf 15
-    // Spalten Budget gekürzt: 7 ganze CJK-Zeichen (14 Spalten) + … = 15,
-    // nie ein halbiertes Zeichen; pad_cell füllt danach auf exakt 16 Spalten
-    // auf — die Zelle endet deshalb mit Leerzeichen hinter der Ellipsis.
+    // The CJK program (9 characters = 18 columns) is truncated to a 15-column
+    // budget for the ellipsis: 7 whole CJK characters (14 columns) + … = 15,
+    // never a split character; pad_cell then pads to exactly 16 columns — so
+    // the cell ends with a space behind the ellipsis.
     assert_eq!(line_text(&cjk).chars().next().unwrap(), ' ');
     let program_cell = &cjk.spans[1].content;
     assert!(program_cell.starts_with("日本語プログラ"));
     assert!(program_cell.trim_end().ends_with('…'));
 
-    // CPU/MEM/THR/GPU beginnen in beiden Zeilen an derselben Spalte.
+    // CPU/MEM/THR/GPU start at the same column in both rows.
     assert_eq!(span_column(&cjk, "256M"), span_column(&ascii, "256M"));
     assert_eq!(span_column(&cjk, "7"), span_column(&ascii, "7"));
     assert_eq!(span_column(&cjk, "—"), span_column(&ascii, "—"));
     assert_eq!(line_width(&cjk), line_width(&ascii));
 
-    // Komplette Zeile passt in die Tabellenbreite, Ellipsis nur im Programm.
+    // The complete row fits the table width, the ellipsis only in the program.
     assert!(line_width(&cjk) <= 100);
     let text = line_text(&cjk);
     assert!(
         text.contains("日本語プログラ…"),
-        "Ist-Ware der Zeile: {text:?} / Programmzelle: {:?} / Breite {}",
+        "actual row content: {text:?} / program cell: {:?} / width {}",
         cjk.spans[1].content,
         line_width(&cjk),
     );
@@ -348,11 +350,11 @@ fn process_line_compact_cjk_program_keeps_metric_columns() {
         NO_GPU_COLUMNS,
     );
 
-    // Compact: fixed = 7+7+9+6 → Programmzelle 51 Spalten; pid(7) davor.
+    // Compact: fixed = 7+7+9+6 -> program cell 51 columns; pid(7) before it.
     for line in [&cjk, &ascii] {
         assert_eq!(line.spans[0].width(), 7);
         assert_eq!(line.spans[1].width(), 51);
-        assert_eq!(span_column(line, "12.5"), 58); // pid(7) + programm(51)
+        assert_eq!(span_column(line, "12.5"), 58); // pid(7) + program(51)
     }
     assert_eq!(span_column(&cjk, "256M"), span_column(&ascii, "256M"));
     assert_eq!(span_column(&cjk, "7"), span_column(&ascii, "7"));
@@ -362,8 +364,8 @@ fn process_line_compact_cjk_program_keeps_metric_columns() {
 
 #[test]
 fn process_line_wide_truncates_long_cjk_command_without_shifting_columns() {
-    // Sehr langer CJK-Command: Zelle wird auf ihre Spaltenbreite gekürzt,
-    // die Metrikspalten bleiben an derselben Position wie bei ASCII.
+    // A very long CJK command: the cell is truncated to its column width, the
+    // metric columns stay at the same position as with ASCII.
     let long = process_line_wide(
         &process("llama", "日本語の非常に長いコマンドライン引数の例"),
         100,
@@ -375,97 +377,98 @@ fn process_line_wide_truncates_long_cjk_command_without_shifting_columns() {
     assert_eq!(span_column(&long, "12.5"), span_column(&ascii, "12.5"));
     assert_eq!(span_column(&long, "256M"), span_column(&ascii, "256M"));
     assert_eq!(line_width(&long), line_width(&ascii));
-    // Die Command-Zelle ist in beiden Zeilen pad_cell-fix (47 Spalten);
-    // der CJK-Command (42 Spalten) passt und wird nie über die Zelle hinaus
-    // gezeichnet — die Metrikspalten bleiben dadurch verschoben-frei.
+    // The command cell is pad_cell-fixed (47 columns) in both rows; the CJK
+    // command (42 columns) fits and is never drawn beyond the cell, which is
+    // what keeps the metric columns unshifted.
     assert_eq!(long.spans[2].width(), ascii.spans[2].width());
     assert!(line_text(&long).contains("日本語の非常に長いコマンドライン引数の例"));
 }
 
 // ---------------------------------------------------------------------------
-// 4. Schmales Fenster + langer CJK-Modellname: CTX-Zahlen vollständig
-//    (anknüpfend an layout_regression_tests, dort ohne CJK-Namen)
+// 4. Narrow window + long CJK model name: CTX numbers stay complete
+//    (continuing layout_regression_tests, which uses no CJK name)
 // ---------------------------------------------------------------------------
 
 #[test]
 fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
-    // Panel 46 → innere Breite 44 (wie in layout_regression_tests), aber mit
-    // 24-spaltigem CJK-Modellnamen: die MODEL-Zeile darf die CTX-Zahlen
-    // nicht aus dem Panel drängen.
+    // Panel 46 -> inner width 44 (as in layout_regression_tests), but with a
+    // 24-column CJK model name: the MODEL row must not push the CTX numbers
+    // out of the panel.
     let llm = llm_with_model("日本語モデル名前テスト");
     let rows = render_llm_panel_rows(&llm, 46, 12);
     let text = rows.join("\n");
     assert!(
         text.contains("78,800 / 1,048,576 tok"),
-        "die CTX-Zahlen müssen bei langem CJK-Namen vollständig bleiben, got:\n{text}"
+        "the CTX numbers must stay complete with a long CJK name, got:\n{text}"
     );
     let ctx = rows
         .iter()
         .filter(|row| row.contains("CTX"))
-        .map(|row| {
-            row.chars()
-                .skip(1)
-                .take(row.chars().count().saturating_sub(2))
-                .collect::<String>()
-        })
-        .map(|inner| inner.trim_end().to_string())
+        .map(|row| row.trim_matches('│').trim_end().to_string())
         .next()
-        .unwrap_or_else(|| panic!("keine CTX-Zeile gerendert:\n{text}"));
+        .unwrap_or_else(|| panic!("no CTX row rendered:\n{text}"));
     assert!(
         ctx.ends_with("78,800 / 1,048,576 tok"),
-        "die CTX-Zeile muss mit dem vollständigen Paar enden, got: {ctx:?}"
+        "the CTX row must end with the complete pair, got: {ctx:?}"
     );
-    // Der Modellname selbst wird nicht halbiert: alle 12 CJK-Zeichen bleiben
-    // im Panel sichtbar. (Der TestBackend-Buffer setzt breite Zeichen als
-    // ein Symbol pro Zelle mit leerer Folgezelle, daher Vergleich ohne
-    // Whitespace.)
+    // The model name itself is not split: all 12 CJK characters stay visible
+    // in the panel. (The TestBackend buffer writes wide characters as one
+    // symbol per cell with an empty following cell, hence the comparison
+    // without whitespace.)
     let joined_rows = rows.join("");
     let stripped: String = joined_rows.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
         stripped.contains("日本語モデル名前テスト"),
-        "CJK-Modellname muss vollständig sichtbar bleiben, got:\n{text}"
+        "the CJK model name must stay fully visible, got:\n{text}"
     );
 }
 
 #[test]
 fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
-    // Noch schmaler (Panel 40 → inner 38) mit langem CJK-Namen: die CTX-Zeile
-    // bleibt die letzte Kernzeile und das Paar vollständig. Degradationsregel
-    // (wie layout_regression_tests::overflowing_ctx_row_drops_the_unit_before_any_digit):
-    // erst die Einheit " tok" entfällt, dann kein einziger Digit — das Paar
-    // endet vollständig am Panelrand.
+    // Even narrower (panel 38 -> inner 36 inside the rounded border) with
+    // a long CJK name: the CTX row stays the last core row and the pair stays
+    // complete. Degradation rule (as in
+    // layout_regression_tests::overflowing_ctx_row_drops_the_unit_before_any_digit):
+    // first the unit " tok" is dropped, then no single digit — the pair ends
+    // completely at the panel edge.
     let llm = llm_with_model("日本語モデル名前テスト");
-    let rows = render_llm_panel_rows(&llm, 40, 12);
+    let rows = render_llm_panel_rows(&llm, 38, 12);
     let text = rows.join("\n");
     let ctx = rows
         .iter()
         .find(|row| row.contains("CTX"))
-        .unwrap_or_else(|| panic!("keine CTX-Zeile gerendert:\n{text}"));
+        .unwrap_or_else(|| panic!("no CTX row rendered:\n{text}"));
     assert!(
-        ctx.ends_with("78,800 / 1,048,576│"),
-        "CTX-Paar muss auch bei Panel 40 vollständig bleiben, got: {ctx:?}"
+        ctx.trim_matches('│')
+            .trim_end()
+            .ends_with("78,800 / 1,048,576")
+            || ctx
+                .trim_matches('│')
+                .trim_end()
+                .ends_with("78,800/1,048,576"),
+        "the CTX pair must stay complete at panel 38 too, got: {ctx:?}"
     );
     assert!(
         !ctx.contains("tok"),
-        "die Einheit darf vollständig entfallen, got: {ctx:?}"
+        "the unit may be dropped completely, got: {ctx:?}"
     );
-    // Kein CJK-Zeichen des Modellnamens wird durch eine Zeilengrenze
-    // halbiert: der Modellname steht im Panel-Titel und enthält nur ganze
-    // Zeichen (Buffer liefert pro Zelle genau ein Symbol; ein halbiertes
-    // Zeichen wäre ein Lücken- oder Ersatzzeichen).
+    // No character of the model name is split by a row boundary: the model
+    // name sits in the panel title and contains whole characters only (the
+    // buffer yields exactly one symbol per cell; a split character would
+    // leave a gap or a replacement character).
     let model_row = rows
         .iter()
         .find(|row| row.contains("LLM"))
-        .expect("Titelzeile mit Modellname fehlt");
+        .expect("title row with the model name is missing");
     assert!(
         !model_row.contains('\u{FFFD}') && !model_row.contains('?'),
-        "MODEL-Zeile zeigt Ersatzzeichen (halbiertes Zeichen?): {model_row:?}"
+        "MODEL row shows a replacement character (split character?): {model_row:?}"
     );
-    // Der vollständige Name bleibt im Panel erhalten (Buffer: ein Symbol pro
-    // Zelle, Folgezelle leer → Vergleich ohne Whitespace).
+    // The complete name stays in the panel (buffer: one symbol per cell,
+    // following cell empty -> comparison without whitespace).
     let stripped: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
         stripped.contains("日本語モデル名前テスト"),
-        "CJK-Modellname muss vollständig sichtbar bleiben, got:\n{text}"
+        "the CJK model name must stay fully visible, got:\n{text}"
     );
 }

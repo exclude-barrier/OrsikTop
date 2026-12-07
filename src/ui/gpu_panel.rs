@@ -10,8 +10,8 @@ use ratatui::{
 use super::history::trend_lines_scaled;
 use super::widgets::panel_block;
 use super::widgets::{
-    fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line, optional_number, percent,
-    unavailable_meter_line,
+    drop_overflowing_fields, fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line,
+    optional_number, percent, unavailable_meter_line,
 };
 use super::{TimedSample, CYAN, GPU_ACCENT, MUTED, ORANGE, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuStats, MappedGpu};
@@ -106,7 +106,7 @@ pub(super) fn draw_gpu(
         Line::from(Span::raw(base_title))
     };
 
-    let block = panel_block(title, GPU_ACCENT);
+    let block = panel_block(title.clone(), GPU_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -319,6 +319,10 @@ pub(super) fn draw_gpu(
     }
 
     lines.truncate(inner.height as usize);
+    let lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .map(|line| drop_overflowing_fields(line, inner.width as usize))
+        .collect();
     let content_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     frame.render_widget(Paragraph::new(lines), inner);
 

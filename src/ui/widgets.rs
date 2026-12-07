@@ -8,7 +8,8 @@ use ratatui::{
 };
 
 use super::{
-    BAR_EMPTY, BORDER, GPU_ACCENT, INNER, LLM_ACCENT, MUTED, ORANGE, RED, SYS_ACCENT, WHITE, YELLOW,
+    BAR_EMPTY, BORDER, DIVIDER, GPU_ACCENT, LLM_ACCENT, MUTED, ORANGE, RED, SYS_ACCENT, WHITE,
+    YELLOW,
 };
 use crate::cpu::{CpuTopology, CpuVendor};
 
@@ -18,14 +19,6 @@ pub(super) fn panel_block<'a>(title: impl Into<Line<'a>>, accent: Color) -> Bloc
     Block::default()
         .title(title)
         .title_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(BORDER))
-}
-
-/// Untitled rounded frame for the header and footer bars.
-pub(super) fn plain_block<'a>() -> Block<'a> {
-    Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(BORDER))
@@ -78,7 +71,7 @@ pub(super) fn llm_metric_cell(text: &str, width: usize, color: Color, bold: bool
 }
 
 pub(super) fn llm_sep() -> Span<'static> {
-    Span::styled("  │  ", Style::default().fg(INNER))
+    Span::styled("  │  ", Style::default().fg(DIVIDER))
 }
 
 pub(super) fn grouped_u64(value: u64) -> String {
@@ -309,6 +302,37 @@ pub(super) fn fixed_data_pair(
     Span::styled(format!("{text:<width$}"), Style::default().fg(color))
 }
 
+/// Drop trailing `fixed_data_pair` fields that would not fit in `width` cells,
+/// whole field by whole field, so a narrow panel ends on a complete
+/// `LABEL value` pair instead of a word cut in half. The meter and its value
+/// are never dropped: only spans shaped like a data pair (two leading spaces)
+/// are removed. Trailing padding of the last kept span does not count.
+pub(super) fn drop_overflowing_fields(mut line: Line<'static>, width: usize) -> Line<'static> {
+    let visible = |line: &Line<'static>| -> usize {
+        let count = line.spans.len();
+        line.spans
+            .iter()
+            .enumerate()
+            .map(|(index, span)| {
+                if index + 1 == count {
+                    span.content.trim_end().chars().count()
+                } else {
+                    span.content.chars().count()
+                }
+            })
+            .sum()
+    };
+    while visible(&line) > width
+        && line
+            .spans
+            .last()
+            .is_some_and(|span| span.content.starts_with("  "))
+    {
+        line.spans.pop();
+    }
+    line
+}
+
 pub(super) fn meter_line(
     label: &'static str,
     percent: f64,
@@ -384,7 +408,7 @@ pub(super) fn fine_bar_spans(
         return Vec::new();
     }
     let (filled, empty) = fine_bar(percent, width);
-    let color = solid_bar_color(label, percent, fallback);
+    let color = bar_gradient_color(label, percent, fallback);
     let mut spans = Vec::with_capacity(2);
     if !filled.is_empty() {
         spans.push(Span::styled(filled, Style::default().fg(color)));
@@ -395,62 +419,27 @@ pub(super) fn fine_bar_spans(
     spans
 }
 
-/// Color of a solid bar: the panel accent at normal load, the warning color
-/// of the label's scale once the value passes the point where the scale
-/// leaves the accent.
-pub(super) fn solid_bar_color(label: &str, percent: f64, fallback: Color) -> Color {
-    let accent_from = match label {
-        "VRAM" => 90.0,
-        "RAM" => 70.0,
-        "PWR" | "CTX" => 65.0,
-        _ => 100.0,
-    };
-    bar_gradient_color(label, clamp_percent(percent).max(accent_from), fallback)
-}
-
-pub(super) fn bar_gradient_color(label: &str, level: f64, fallback: Color) -> Color {
-    // Each bar fades from a dimmed tint of its panel accent to the accent;
-    // capacity bars additionally turn yellow/orange/red near their limit.
-    const GPU_DIM: Color = Color::Rgb(72, 62, 108);
-    const SYS_DIM: Color = Color::Rgb(100, 80, 50);
-    const LLM_DIM: Color = Color::Rgb(36, 90, 100);
-
-    let stops: &[(f64, Color)] = match label {
-        "GPU" => &[(0.0, GPU_DIM), (100.0, GPU_ACCENT)],
-        "CPU" => &[(0.0, SYS_DIM), (100.0, SYS_ACCENT)],
-        "VRAM" => &[
-            (0.0, GPU_DIM),
-            (90.0, GPU_ACCENT),
-            (95.0, YELLOW),
-            (98.0, ORANGE),
-            (100.0, RED),
-        ],
-        "RAM" => &[
-            (0.0, SYS_DIM),
-            (70.0, SYS_ACCENT),
-            (85.0, YELLOW),
-            (95.0, ORANGE),
-            (100.0, RED),
-        ],
-        "PWR" => &[
-            (0.0, GPU_DIM),
-            (65.0, GPU_ACCENT),
-            (85.0, YELLOW),
-            (95.0, ORANGE),
-            (100.0, RED),
-        ],
-        "CTX" => &[
-            (0.0, LLM_DIM),
-            (65.0, LLM_ACCENT),
-            (80.0, YELLOW),
-            (90.0, ORANGE),
-            (97.0, RED),
-            (100.0, RED),
-        ],
+/// The colour of a whole meter for `label` at `percent`: the panel accent
+/// (GPU violet, system amber, LLM cyan) until its first threshold, then
+/// yellow → orange → red. One colour per bar reads faster than a gradient;
+/// labels without thresholds keep `fallback`.
+pub(super) fn bar_gradient_color(label: &str, percent: f64, fallback: Color) -> Color {
+    let (base, steps): (Color, Option<[f64; 3]>) = match label {
+        "GPU" => (GPU_ACCENT, None),
+        "CPU" => (SYS_ACCENT, None),
+        "VRAM" => (GPU_ACCENT, Some([90.0, 95.0, 98.0])),
+        "RAM" => (SYS_ACCENT, Some([85.0, 95.0, 98.0])),
+        "PWR" => (GPU_ACCENT, Some([85.0, 95.0, 100.0])),
+        "CTX" => (LLM_ACCENT, Some([80.0, 90.0, 97.0])),
         _ => return fallback,
     };
-
-    interpolate_stops(level, stops)
+    let level = clamp_percent(percent);
+    match steps {
+        Some([_, _, critical]) if level >= critical => RED,
+        Some([_, high, _]) if level >= high => ORANGE,
+        Some([warn, _, _]) if level >= warn => YELLOW,
+        _ => base,
+    }
 }
 
 pub(super) fn interpolate_stops(level: f64, stops: &[(f64, Color)]) -> Color {
