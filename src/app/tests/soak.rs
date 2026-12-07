@@ -267,6 +267,7 @@ fn spawn_accept(
 }
 
 fn serve_connection(mut stream: TcpStream, shared: &MockShared) {
+    let _ = stream.set_nonblocking(false);
     let Some(path) = read_request_path(&mut stream) else {
         return;
     };
@@ -309,9 +310,11 @@ fn serve_connection(mut stream: TcpStream, shared: &MockShared) {
         }
         Behavior::MissingTelemetry => {
             if path.contains("/props") {
-                // An absent endpoint is retryable. A successful empty object
-                // would be cached for 30 s, beyond this test's recovery window.
-                write_response(&mut stream, 404, "text/plain", "not found");
+                // A temporarily unavailable endpoint is retried on the next
+                // sample. A 404 or an empty object would be cached for the
+                // 30 s props window: a monitor rebuilt during this phase would
+                // then keep the unknown-model label past the recovery window.
+                write_response(&mut stream, 503, "text/plain", "unavailable");
             } else if path.contains("/metrics") {
                 write_response(
                     &mut stream,
