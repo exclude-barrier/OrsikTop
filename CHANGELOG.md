@@ -4,6 +4,8 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Added
 
 - Monitor vLLM V1 request activity and token rates from per-engine Prometheus metrics.
@@ -19,6 +21,7 @@ All notable changes to OrsikTop will be documented here.
 - Pair slot samples in linear time and share process lists across snapshots.
 - Retry unsupported inference metadata endpoints on the normal refresh interval.
 - Show a gap when telemetry is missing from a history sample.
+- Update `clap` to 4.6.10 and `sysinfo` to 0.40.5.
 
 ### Fixed
 
