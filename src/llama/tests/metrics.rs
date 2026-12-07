@@ -1505,3 +1505,59 @@ plain_counter { } 4"#,
     assert_eq!(metrics[0].value, 7.0);
     assert_eq!(pick_metric_opt(&metrics, &["plain_counter"]), Some(4.0));
 }
+
+#[test]
+fn sglang_detection_requires_a_parsed_series() {
+    let invalid =
+        parse_metrics_body("sglang:gen_throughput invalid\nllamacpp:requests_processing 1");
+    assert_eq!(invalid.format, Some(MetricsFormat::Prometheus));
+    assert_eq!(
+        classify_backend(invalid.format, &invalid.samples),
+        crate::domain::ServerBackend::LlamaCpp
+    );
+
+    let parsed = parse_metrics_body("sglang:context_len 4096");
+    assert_eq!(parsed.format, Some(MetricsFormat::Sglang));
+    assert_eq!(parsed.sglang.unwrap().context_capacity, Some(4096));
+}
+
+#[test]
+fn sglang_does_not_choose_an_arbitrary_model_or_context_size() {
+    let parsed = parse_metrics_body(
+        r#"sglang:context_len{model_name="one"} 4096
+sglang:context_len{model_name="two"} 8192
+sglang:context_len_seconds_count 123
+"#,
+    );
+    let sglang = parsed.sglang.unwrap();
+    assert_eq!(sglang.model, None);
+    assert_eq!(sglang.context_capacity, None);
+}
+
+#[test]
+fn captured_sglang_0_5_1_reports_gauges_with_optional_counters_absent() {
+    let parsed = parse_metrics_body(include_str!(
+        "../../../tests/fixtures/captured_sglang_0_5_1.prom"
+    ));
+    assert_eq!(
+        classify_backend(parsed.format, &parsed.samples),
+        crate::domain::ServerBackend::Sglang
+    );
+    let sglang = parsed.sglang.unwrap();
+    assert_eq!(sglang.model.as_deref(), Some("Qwen-32B"));
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:requests_processing"]),
+        Some(1.0)
+    );
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:requests_deferred"]),
+        Some(0.0)
+    );
+    assert_eq!(sglang.decode_tps, Some(0.8371284457403783));
+    assert!(sglang.prefill_tokens.is_empty());
+    assert_eq!(sglang.context_capacity, None);
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:n_tokens_max"]),
+        None
+    );
+}

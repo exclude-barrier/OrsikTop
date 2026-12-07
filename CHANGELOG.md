@@ -4,6 +4,10 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Monitor explicitly configured SGLang endpoints through their Prometheus metrics.
+
 ### Fixed
 
 - Measure live LLM throughput using the receive time of each metrics or slots response.

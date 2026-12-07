@@ -1199,3 +1199,127 @@ fn rate_baselines_record_each_http_response_before_slow_props() {
         assert!(metrics_at < slots_at && slots_at < props_sent);
     });
 }
+
+#[test]
+fn sglang_separates_live_rates_totals_and_context_capacity() {
+    let backend = spawn_backend(|path, n| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+        let running = if n == 0 { 3 } else { 0 };
+        let generated = if n == 0 { 100 } else { 160 };
+        let body = format!(
+            r#"sglang:num_running_reqs{{priority=""}} {running}
+sglang:num_running_reqs{{priority="1"}} {running}
+sglang:num_queue_reqs{{priority=""}} 2
+sglang:num_queue_reqs{{priority="1"}} 2
+sglang:gen_throughput{{model_name="Model \"A\""}} 24
+sglang:prompt_tokens_total{{is_streaming="true"}} 20
+sglang:prompt_tokens_total{{is_streaming="false"}} 40
+sglang:cached_tokens_total{{cache_source="host"}} 10
+sglang:cached_tokens_total{{cache_source="device"}} 15
+sglang:generation_tokens_total {generated}
+sglang:prefill_effective_tokens_total{{mode="input"}} 30
+sglang:prefill_effective_tokens_total{{other_mode="input",mode="device_hit"}} 900
+sglang:context_len{{engine_type="unified"}} 524288 1700000000000
+sglang:max_total_num_tokens 529984
+sglang:spec_verify_calls_total 50
+sglang:spec_accept_length 3
+sglang:spec_num_draft_tokens 4
+llamacpp:spec_decode_num_drafts_total 7
+"#
+        );
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+
+    let active = monitor.sample();
+    assert!(active.connected && active.metrics_available);
+    assert_eq!(active.backend, crate::domain::ServerBackend::Sglang);
+    assert_eq!(active.model, "Model \"A\"");
+    assert_eq!(active.active_requests, Some(3.0));
+    assert_eq!(active.deferred_requests, Some(2.0));
+    assert_eq!(active.generation_tps, Some(24.0));
+    assert_eq!(active.generation_avg_tps, None);
+    assert_eq!(active.generated_total, Some(100.0));
+    assert_eq!(active.prompt_total, Some(60.0));
+    assert_eq!(active.prompt_cached_total, Some(25.0));
+    assert_eq!(active.prompt_tps, None);
+    assert_eq!(
+        monitor
+            .sglang_prefill
+            .back()
+            .and_then(|(_, counters)| counters.values().next().copied()),
+        Some(30.0)
+    );
+    assert_eq!(active.context_size, 524_288);
+    assert_eq!(active.context_used, None);
+    assert_eq!(active.context_high_watermark, None);
+    assert!(active.spec_enabled);
+    assert_eq!(active.spec_drafts_total, None);
+    assert_eq!(active.spec_accepted_tokens, None);
+    assert_eq!(active.spec_draft_tokens, None);
+
+    let idle = monitor.sample();
+    assert_eq!(idle.generated_total, Some(160.0));
+    assert_eq!(idle.generation_tps, None);
+    assert_eq!(idle.spec_acceptance_pct, None);
+}
+
+#[test]
+fn sglang_prefill_window_handles_slow_polls_resets_and_missing_counters() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+
+    let series = |value| [(Vec::new(), value)].into_iter().collect();
+    assert_eq!(monitor.sglang_prefill_rate(series(100.0), at(0)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(180.0), at(8)),
+        Some(10.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(200.0), at(10)),
+        Some(10.0)
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(5.0), at(11)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(30.0), at(12)),
+        Some(25.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(Default::default(), at(13)),
+        None
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(300.0), at(14)), None);
+}
+
+#[test]
+fn sglang_prefill_detects_a_rank_reset_hidden_by_the_total() {
+    fn parse(body: &str) -> crate::sglang::PrefillCounters {
+        parse_metrics_body(body).sglang.unwrap().prefill_tokens
+    }
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    for (second, rank0, rank1, want) in [
+        (0, 100, 200, None),
+        (1, 120, 230, Some(50.0)),
+        (2, 1, 500, None),
+        (3, 10, 510, Some(19.0)),
+    ] {
+        let counters = parse(&format!(
+            "sglang:prefill_effective_tokens_total{{mode=\"input\",dp_rank=\"0\"}} {rank0}\n\
+             sglang:prefill_effective_tokens_total{{dp_rank=\"1\",mode=\"input\"}} {rank1}"
+        ));
+        assert_eq!(
+            monitor.sglang_prefill_rate(counters, start + Duration::from_secs(second)),
+            want
+        );
+    }
+    let single_rank =
+        parse("sglang:prefill_effective_tokens_total{dp_rank=\"0\",mode=\"input\"} 11");
+    assert_eq!(
+        monitor.sglang_prefill_rate(single_rank, start + Duration::from_secs(4)),
+        None
+    );
+}

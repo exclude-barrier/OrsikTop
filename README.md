@@ -6,7 +6,7 @@
 [![CI](https://github.com/exclude-barrier/OrsikTop/actions/workflows/ci.yml/badge.svg)](https://github.com/exclude-barrier/OrsikTop/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
-OrsikTop brings **LLM inference, GPU telemetry, Linux system load and processes** into one terminal dashboard. Monitor llama.cpp or Strata endpoints alongside the machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
+OrsikTop brings **LLM inference, GPU telemetry, Linux system load and processes** into one terminal dashboard. Monitor llama.cpp, Strata or SGLang endpoints alongside the machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
 
 ![OrsikTop dashboard during live Qwen3.8-27B inference on an NVIDIA GeForce RTX 4090](assets/orsiktop.png)
 
@@ -54,7 +54,7 @@ llama serve -hf user/model:Q4_K_M --metrics
 orsiktop
 ```
 
-Local llama.cpp servers are discovered automatically. For a fixed or remote endpoint, including Strata, use:
+Local llama.cpp servers are discovered automatically. For a fixed or remote endpoint, including Strata and SGLang, use:
 
 ```bash
 orsiktop --server http://HOST:PORT
@@ -94,6 +94,7 @@ There are no automatic background update checks. Full controls, configuration, C
 
 - **Platform:** Linux. Prebuilt releases target `x86_64-unknown-linux-gnu`; macOS and Windows are not supported.
 - **Backends:** llama.cpp Prometheus `/metrics` and Strata JSON `/metrics` are detected from their responses, not merely from a reachable URL. Strata endpoints must be configured explicitly. Strata does not expose instantaneous prefill throughput; older slot schemas also lack current context occupancy.
+- **SGLang:** Set the server URL explicitly and enable Prometheus metrics with `--enable-metrics`. OrsikTop reads the reported request counts, token counters, decode rate and context capacity.
 - **GPUs:** NVIDIA uses NVML; AMD uses amdgpu sysfs/hwmon; Intel uses i915/xe sysfs/hwmon. Metrics are not identical across vendors. AMD hardware and NVIDIA MIG remain fixture-tested, not live-verified. See the [hardware support matrix](docs/HARDWARE_SUPPORT.md) and [backend compatibility reference](docs/BACKEND_VERSIONS.md).
 - **Remote servers:** LLM telemetry can come from remote endpoints. CPU, RAM, GPU and process panels describe the machine running OrsikTop, not the remote host. Remote server-to-GPU association remains unknown.
 - **Server limit:** at most 16 servers are polled. Extra configured endpoints are retained and marked **NOT MONITORED — limit reached**, not reported as offline.
