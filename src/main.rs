@@ -14,11 +14,13 @@ mod llama;
 mod providers;
 mod redact;
 mod server_editor;
+mod sglang;
 mod strata;
 mod system;
 #[cfg(test)]
 mod testutil;
 mod ui;
+mod vllm;
 
 use std::{
     env, fs, io,

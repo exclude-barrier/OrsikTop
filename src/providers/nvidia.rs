@@ -116,6 +116,74 @@ pub(crate) fn discover_mig_children(nvml: &Nvml) -> Vec<MigChild> {
     children
 }
 
+/// Sample compute and graphics allocations once per physical GPU. A process
+/// can appear in both lists, so merge identical placements before summing MIG
+/// instances. A parent-wide entry may already include those instances.
+pub(crate) fn sample_process_vram(nvml: &Nvml, processes: &mut [crate::domain::ProcessStats]) {
+    use std::collections::HashMap;
+
+    use nvml_wrapper::enums::device::UsedGpuMemory;
+
+    let mut by_pid: HashMap<_, _> = processes
+        .iter_mut()
+        .map(|process| (process.pid, process))
+        .collect();
+    for index in 0..nvml.device_count().unwrap_or_default() {
+        let Ok(device) = nvml.device_by_index(index) else {
+            continue;
+        };
+        let Ok(pci) = device.pci_info() else { continue };
+        let bdf = normalize_pci_bdf(&pci.bus_id);
+        if bdf.is_empty() {
+            continue;
+        }
+        let mut placements = HashMap::new();
+        for entry in device
+            .running_compute_processes()
+            .into_iter()
+            .flatten()
+            .chain(device.running_graphics_processes().into_iter().flatten())
+        {
+            let UsedGpuMemory::Used(bytes) = entry.used_gpu_memory else {
+                continue;
+            };
+            let placement = (
+                entry.pid,
+                entry.gpu_instance_id.zip(entry.compute_instance_id),
+            );
+            placements
+                .entry(placement)
+                .and_modify(|previous: &mut u64| *previous = (*previous).max(bytes))
+                .or_insert(bytes);
+        }
+        let mut totals: HashMap<_, (u64, u64)> = HashMap::new();
+        for ((pid, instance), bytes) in placements {
+            let (parent, children) = totals.entry(pid).or_default();
+            if instance.is_some() {
+                *children = children.saturating_add(bytes);
+            } else {
+                *parent = bytes;
+            }
+        }
+        for (pid, (parent, children)) in totals {
+            let Some(process) = by_pid.get_mut(&pid) else {
+                continue;
+            };
+            let bytes = Some(parent.max(children));
+            if let Some(gpu) = process.gpu.iter_mut().find(|gpu| gpu.bdf == bdf) {
+                gpu.nvml_used_bytes = bytes;
+            } else {
+                process.gpu.push(crate::drm::DrmProcessGpu {
+                    bdf: bdf.clone(),
+                    driver: "nvidia".to_string(),
+                    nvml_used_bytes: bytes,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
 /// NVIDIA GPU telemetry provider backed by NVML.
 pub(crate) struct NvidiaGpuProvider {
     nvml: Option<Nvml>,

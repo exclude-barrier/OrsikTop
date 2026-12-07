@@ -1264,3 +1264,36 @@ fn overview_llm(overview: Vec<LlmSlotInfo>, selected: Option<u64>) -> LlmStats {
         ..Default::default()
     }
 }
+
+#[test]
+fn sglang_panel_labels_connection_requests_token_columns_and_batch_acceptance() {
+    let mut llm = LlmStats {
+        backend: crate::domain::ServerBackend::Sglang,
+        connected: true,
+        metrics_available: true,
+        active_requests: Some(1.0),
+        deferred_requests: Some(0.0),
+        spec_enabled: true,
+        spec_batch_acceptance_pct: Some(51.9),
+        ..Default::default()
+    };
+    for (width, height) in [(54, 12), (110, 15)] {
+        let text = render_llm_panel(&llm, width, height);
+        for label in [
+            "LINK AGE",
+            "RUN 1",
+            "WAIT 0",
+            "PROMPT",
+            "GENERATED",
+            "ACC (BATCH) 51.9%",
+        ] {
+            assert!(text.contains(label), "{label} missing:\n{text}");
+        }
+    }
+
+    llm.deferred_requests = None;
+    llm.reconnecting = true;
+    let text = render_llm_panel(&llm, 110, 15);
+    assert!(text.contains("WAIT —"), "{text}");
+    assert!(text.contains("ACC (BATCH) —"), "{text}");
+}

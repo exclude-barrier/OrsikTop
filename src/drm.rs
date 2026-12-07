@@ -43,6 +43,8 @@ pub struct DrmProcessGpu {
     pub client_count: u32,
     /// Sum of `drm-resident-<region>` across all regions and fds (bytes).
     pub resident_bytes: u64,
+    /// Driver-reported process VRAM usage from NVML, when available.
+    pub nvml_used_bytes: Option<u64>,
     /// Sum of `drm-total-<region>` across all regions and fds (bytes).
     pub total_bytes: u64,
     /// Per-engine usage for this device, with utilization where known.
@@ -211,6 +213,7 @@ pub fn sample_process_gpus<S: Sys>(
             driver: agg.driver.clone(),
             client_count: agg.client_count,
             resident_bytes: agg.resident,
+            nvml_used_bytes: None,
             total_bytes: agg.total,
             engines,
         });

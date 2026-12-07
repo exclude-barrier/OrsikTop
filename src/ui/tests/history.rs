@@ -96,7 +96,7 @@ fn missing_host_sensor_hides_current_header_without_erasing_valid_history() {
     );
     assert!(render_column(0, &state.gpu_history, state.last_host_sample_at).contains("42%"));
     state.push_sample(&GpuStats::default(), &SystemStats::default());
-    assert_eq!(state.gpu_history.len(), 1);
+    assert_eq!(state.gpu_history.len(), 2);
     assert!(render_column(0, &state.gpu_history, state.last_host_sample_at).contains('—'));
 }
 
@@ -135,7 +135,7 @@ fn missing_or_held_llm_rates_are_not_presented_as_current_history_values() {
         LlmStats::default(),
     ] {
         state.record_llm_sample("a", "a", &llm);
-        assert_eq!(state.llm_history.decode.len(), 1);
+        assert_eq!(state.llm_history.decode.len(), 2);
         for kind in 1..3 {
             let text = render_column(
                 kind,
@@ -148,4 +148,75 @@ fn missing_or_held_llm_rates_are_not_presented_as_current_history_values() {
             );
         }
     }
+}
+
+#[test]
+fn resampling_breaks_the_line_until_the_metric_returns() {
+    let now = Instant::now();
+    let mut history = VecDeque::new();
+    push_history_at(&mut history, 10.0, now - Duration::from_secs(30));
+    crate::ui::history::mark_history_gap(&mut history, now - Duration::from_secs(20));
+    push_history_at(&mut history, 25.0, now);
+    let columns = super::super::history::resample_history(&history, 7, now);
+    assert_eq!(&columns[3..], &[Some(10.0), None, None, Some(25.0)]);
+}
+
+#[test]
+fn http_outage_and_partial_recovery_leave_a_gap_without_a_decode_spike() {
+    use crate::app::stabilize_llm_sample;
+    use crate::domain::ActivityPhase;
+    use crate::llama::{activity_phase, LlamaMonitor};
+    use crate::testutil::spawn_backend;
+
+    let backend = spawn_backend(|path, poll| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+        let body = match poll {
+            0 => "llamacpp:tokens_predicted_total 10\n".to_string(),
+            1 => "llamacpp:tokens_predicted_total 20\n".to_string(),
+            2 => {
+                // Outlast the monitor's 1.2 s HTTP read deadline.
+                std::thread::sleep(Duration::from_millis(1_400));
+                "llamacpp:tokens_predicted_total 3000\n".to_string()
+            }
+            3 => String::new(),
+            4 => "llamacpp:requests_processing 1\n".to_string(),
+            5 => "llamacpp:tokens_predicted_total 10000\n".to_string(),
+            6 => "llamacpp:tokens_predicted_total 10001\n".to_string(),
+            _ => panic!("unexpected metrics poll"),
+        };
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let mut history = LlmHistory::default();
+    let mut last_good = None;
+    let start = Instant::now();
+    let at = |poll: u64| start + Duration::from_secs(5 * poll);
+    let mut samples = Vec::new();
+    for poll in 0..7 {
+        let raw = monitor.sample();
+        if poll == 2 {
+            assert!(raw.error.contains("timed out"), "{}", raw.error);
+        }
+        let stats = stabilize_llm_sample(raw, &mut last_good, at(poll), Duration::from_secs(5));
+        observe_llm_into(&mut history, &stats, at(poll));
+        samples.push(stats);
+    }
+
+    assert!(samples[1].generation_tps.is_some_and(|rate| rate > 0.0));
+    assert_eq!(
+        activity_phase(&samples[2]),
+        Some(ActivityPhase::Reconnecting)
+    );
+    assert_eq!(activity_phase(&samples[3]), None);
+    assert_eq!(activity_phase(&samples[4]), Some(ActivityPhase::Processing));
+    assert!(samples[5].connected && !samples[5].reconnecting);
+    assert_eq!(samples[5].generation_tps, None);
+    assert!(samples[6].generation_tps.is_some_and(|rate| rate > 0.0));
+
+    let columns = super::super::history::resample_history(&history.decode, 13, at(6));
+    assert_eq!(columns[7], samples[1].generation_tps);
+    assert!(columns[8..12].iter().all(Option::is_none));
+    assert_eq!(columns[12], samples[6].generation_tps);
 }

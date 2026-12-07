@@ -595,7 +595,9 @@ fn status_line(stats: &LlmStats) -> String {
 }
 
 fn slots_line(stats: &LlmStats) -> String {
-    if stats.slots_available {
+    if stats.slots_available && stats.unknown_slots > 0 {
+        format!("— busy / {} total", stats.slot_count)
+    } else if stats.slots_available {
         format!("{} busy / {} total", stats.busy_slots, stats.slot_count)
     } else if stats.props_slot_count > 0 {
         format!("—/{} total", stats.props_slot_count)

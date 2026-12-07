@@ -161,10 +161,12 @@ LLM fields, sensor gauges and history headers distinguish unavailable (`—`) fr
 | `CTX` | Reported context used / capacity from one selected slot; not exact physical KV-cache usage |
 | `CACHE` | Cumulative cached prompt-token count; no cache-hit percentage is inferred |
 | `SLOTS` | Busy / total slots |
-| `REQ` | Active / deferred requests, when exposed |
+| `RUN` / `WAIT` | Running and queued requests, when exposed |
+| `LINK AGE` | Time OrsikTop has been connected to the selected endpoint |
 | `STATE` | Evidence-backed activity: `IDLE`, `PREFILL`, `GENERATING`, `PROCESSING` or `QUEUED` |
 | `SAMPLE` | Smoothed successful sample interval, or age / stale indication when no longer fresh |
 | `SPEC TOK` | Draft / accepted token counters and acceptance data, when exposed |
+| `ACC (BATCH)` | SGLang’s reported speculative acceptance for the batch, displayed for one identifiable active rank |
 
 A connected server with no activity evidence shows `UNKNOWN`, not a guessed `IDLE`. Offline or never-answered servers have no activity phase (`—`). During offline grace, a last-good sample is marked **STALE (held sample)** and selector ages read `stale … ago`; held rates are not highlighted as live.
 
@@ -174,11 +176,11 @@ For Strata, LIVE TG uses the server's short-window `live.tok_s` only while gener
 
 ### GPU, system and processes
 
-The selected GPU can expose utilization, VRAM, memory-controller utilization, clocks, temperature, power/limit, P-state, throttle reasons, fan, encoder/decoder activity and PCIe RX/TX. This is not a promise that every vendor exposes every field. NVIDIA uses NVML without running `nvidia-smi` each refresh; AMD and Intel use their kernel sysfs/hwmon interfaces. Per-process GPU data uses DRM fdinfo where available. See [Hardware support](HARDWARE_SUPPORT.md) for exact coverage.
+The selected GPU can expose utilization, VRAM, memory-controller utilization, clocks, temperature, power/limit, P-state, throttle reasons, fan, encoder/decoder activity and PCIe RX/TX. This is not a promise that every vendor exposes every field. NVIDIA uses NVML without running `nvidia-smi` each refresh; AMD and Intel use their kernel sysfs/hwmon interfaces. Per-process GPU data uses DRM fdinfo where available. With a known PCIe link capacity, the I/O meter shows `<1%` for positive utilization below one percent. See [Hardware support](HARDWARE_SUPPORT.md) for exact coverage.
 
 System telemetry includes CPU utilization/frequency, per-core activity, hybrid P/E grouping where exposed, package temperature, power when readable, load, I/O wait, RAM and swap. Histories cover 60 seconds for CPU/RAM, GPU/VRAM and LLM prefill/decode. Missing sensors and insufficient permissions leave readings unavailable rather than substituting another measurement.
 
-The process table lists processes, not separate Linux thread/task rows. CPU and memory belong to the whole process; `THR` is the freshly read thread count. Grouping equal program names sums distinct processes rather than counting their shared memory and GPU descriptors again for each thread.
+The process table lists processes, not separate Linux thread/task rows. CPU and `RAM` belong to the whole process. `THR` is the freshly read thread count. Wider tables show `VRAM` when NVML reports per-process VRAM. The general `GPU` column can also include DRM-reported memory. Grouping equal program names sums distinct processes rather than counting their shared memory and GPU descriptors again for each thread.
 
 ## Troubleshooting
 

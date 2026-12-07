@@ -687,7 +687,7 @@ fn bench_dashboard(server_count: usize, process_count: u32) -> DashboardSnapshot
             load_one: Some(1.0),
             load_five: Some(0.8),
             load_fifteen: Some(0.5),
-            processes,
+            processes: processes.into(),
             ..Default::default()
         },
         servers,

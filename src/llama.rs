@@ -16,7 +16,7 @@ use metrics::{
     average_over_seconds, counter_delta_opt, counter_rate, parse_metrics_body, pick_metric_opt,
 };
 use prometheus::parse_prometheus;
-pub(crate) use prometheus::MetricSample;
+pub(crate) use prometheus::{metric_label, metric_series, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
 use slots::{apply_slots_json, choose_live_throughput, slot_delta_tps};
 use speculative::{
@@ -89,6 +89,8 @@ pub struct LlmStats {
     pub slot_count: u64,
     pub props_slot_count: u64,
     pub busy_slots: u64,
+    /// Number of slots whose response did not specify a processing state.
+    pub unknown_slots: u64,
     /// Context occupancy of every slot that reports its own `/slots` `id`,
     /// from the very same /slots response that supplies the selected CTX
     /// pair. Ordered by slot ID (never array position); slots without an
@@ -133,13 +135,15 @@ pub struct LlmStats {
     pub spec_is_mtp: bool,
     pub spec_n_max: Option<u64>,
     pub spec_acceptance_pct: Option<f64>,
+    /// Direct acceptance ratio from the backend's latest reported batch.
+    pub spec_batch_acceptance_pct: Option<f64>,
     pub error: String,
 }
 
 /// Classify a server's activity phase from its own telemetry using the shared
 /// heuristic: a server-reported Strata phase is authoritative, otherwise the
 /// live rates and slot activity decide. `Idle` requires positive evidence of
-/// no activity — a valid `/slots` array (whose busy count is then real), an
+/// no activity — a `/slots` array with known states, an
 /// `active requests` gauge reporting `0`, or Strata's `live.state = idle`.
 /// Without any of these the phase is `Unknown`, never a guessed `Idle`. This
 /// never inspects connection state — callers that need to distinguish
@@ -160,7 +164,7 @@ pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
     } else if llm.deferred_requests.is_some_and(|value| value > 0.0) {
         crate::domain::ActivityPhase::Queued
     } else if strata_phase == Some(crate::strata::StrataPhase::Idle)
-        || llm.slots_available
+        || (llm.slots_available && llm.unknown_slots == 0)
         || llm.active_requests == Some(0.0)
     {
         crate::domain::ActivityPhase::Idle
@@ -197,6 +201,8 @@ fn classify_backend(
     use crate::domain::ServerBackend;
     match format {
         Some(MetricsFormat::Strata) => ServerBackend::Strata,
+        Some(MetricsFormat::Sglang) => ServerBackend::Sglang,
+        Some(MetricsFormat::Vllm) => ServerBackend::Vllm,
         Some(MetricsFormat::Prometheus)
             if metrics
                 .iter()
@@ -234,6 +240,7 @@ pub(crate) struct SlotCounter {
     /// provide one. Deliberately not the array position: order is not identity.
     slot_id: Option<u64>,
     task_id: Option<i64>,
+    processing: Option<bool>,
     /// Cumulative prompt/decode counters for this slot. `None` when the slot
     /// did not expose that counter in this sample, so a temporary absence is
     /// never stored as a `0` baseline (which would fabricate a catch-up spike
@@ -274,6 +281,12 @@ pub struct LlamaMonitor {
     client: Client,
     base: String,
     previous_metrics: PreviousMetricCounters,
+    previous_vllm: Option<(Instant, crate::vllm::VllmMetrics)>,
+    /// SGLang only: (timestamp, cumulative new prompt tokens). Its prefill
+    /// counter advances at chunk completion, so a single-sample delta is a
+    /// spike or a zero; a short window reports the rate the server actually
+    /// sustains. Cleared with the counter baseline on a format change.
+    sglang_prefill: std::collections::VecDeque<(Instant, crate::sglang::PrefillCounters)>,
     previous_slots: PreviousSlotCounters,
     props: CachedProps,
     last_spec_acceptance_pct: Option<f64>,
@@ -303,7 +316,7 @@ pub struct LlamaMonitor {
 /// status, or the transport/body error that made the endpoint unreachable or
 /// unreadable.
 enum MetricsOutcome {
-    Ok(String),
+    Ok(String, Instant),
     Http(StatusCode),
     Body(String),
     Unreachable(String),
@@ -316,6 +329,10 @@ enum MetricsFormat {
     Prometheus,
     /// Strata JSON telemetry object.
     Strata,
+    /// SGLang Prometheus exposition, normalised into the canonical names.
+    Sglang,
+    /// vLLM V1 Prometheus exposition.
+    Vllm,
 }
 
 /// A parsed `/metrics` body: the canonical samples plus enough metadata to
@@ -332,6 +349,8 @@ struct ParsedMetrics {
     /// Strata's configured context capacity (`engine.max_context`), used only to
     /// seed the CTX denominator when `/props` did not supply `n_ctx`.
     strata_capacity: Option<u64>,
+    sglang: Option<crate::sglang::SglangMetrics>,
+    vllm: Option<crate::vllm::VllmMetrics>,
     json: bool,
 }
 

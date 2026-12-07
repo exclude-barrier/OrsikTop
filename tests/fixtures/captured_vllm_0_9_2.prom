@@ -1,0 +1,13 @@
+# Excerpt from a published capture at https://github.com/vllm-project/vllm/issues/23341
+# HELP vllm:num_requests_running Number of requests in model execution batches.
+# TYPE vllm:num_requests_running gauge
+vllm:num_requests_running{engine="3",model_name="Qwen/Qwen3-Coder-30B-A3B-Instruct"} 0.0
+# HELP vllm:num_requests_waiting Number of requests waiting to be processed.
+# TYPE vllm:num_requests_waiting gauge
+vllm:num_requests_waiting{engine="3",model_name="Qwen/Qwen3-Coder-30B-A3B-Instruct"} 0.0
+# HELP vllm:prompt_tokens_total Number of prefill tokens processed.
+# TYPE vllm:prompt_tokens_total counter
+vllm:prompt_tokens_total{engine="3",model_name="Qwen/Qwen3-Coder-30B-A3B-Instruct"} 0.0
+# HELP vllm:generation_tokens_total Number of generation tokens processed.
+# TYPE vllm:generation_tokens_total counter
+vllm:generation_tokens_total{engine="3",model_name="Qwen/Qwen3-Coder-30B-A3B-Instruct"} 0.0

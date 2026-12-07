@@ -266,7 +266,11 @@ pub(super) fn draw_gpu(frame: &mut Frame, area: Rect, gpu: &GpuStats, gpu_map: &
                 pct,
                 bar_width,
                 CYAN,
-                format!("{:>3.0}%", pct),
+                if pct > 0.0 && pct < 1.0 {
+                    " <1%".to_string()
+                } else {
+                    format!("{:>3.0}%", pct)
+                },
                 io_suffix(),
             ),
             None => {

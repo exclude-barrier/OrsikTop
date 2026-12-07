@@ -1,6 +1,6 @@
 //! `LlamaMonitor` state-machine tests against a mock HTTP backend.
 use super::super::*;
-use crate::testutil::{read_request_path, write_response};
+use crate::testutil::{read_request_path, spawn_backend, write_response};
 use serde_json::json;
 
 #[test]
@@ -546,14 +546,14 @@ fn metric_counter_absence_does_not_poison_the_baseline() {
         prompt_total: Some(1000.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Partial payload: the prompt counter is absent this sample.
     let mut stats = LlmStats {
         prompt_total: None,
         ..Default::default()
     };
-    let live = monitor.update_metric_counters(&mut stats);
+    let live = monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(live.0, None, "absent counter -> unavailable rate");
 
     // It reappears: the absent sample must not be stored as a `0` baseline,
@@ -563,7 +563,7 @@ fn metric_counter_absence_does_not_poison_the_baseline() {
         prompt_total: Some(1100.0),
         ..Default::default()
     };
-    let live = monitor.update_metric_counters(&mut stats);
+    let live = monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(live.0, None, "reappearance must re-baseline, never spike");
 }
 
@@ -602,7 +602,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(140.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Second sample: 100 new draft tokens, 60 accepted -> 60%.
     let mut stats = LlmStats {
@@ -610,7 +610,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(200.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(60.0));
 
     // Third sample with no new draft tokens: the last value is held for
@@ -620,7 +620,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(200.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(60.0));
 }
 
@@ -633,13 +633,13 @@ fn spec_acceptance_expires_after_the_hold_window() {
         spec_accepted_tokens: Some(50.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     let mut stats = LlmStats {
         spec_draft_tokens: Some(200.0),
         spec_accepted_tokens: Some(100.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(50.0));
 
     let mut stats = LlmStats {
@@ -649,7 +649,7 @@ fn spec_acceptance_expires_after_the_hold_window() {
     };
     let expired = Instant::now() - (SPEC_ACCEPTANCE_HOLD + Duration::from_secs(1));
     monitor.last_spec_acceptance_at = Some(expired);
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, None);
 }
 
@@ -662,7 +662,7 @@ fn spec_acceptance_clamps_to_hundred_percent() {
         spec_accepted_tokens: Some(100.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Accepted delta larger than the draft delta must clamp, not exceed.
     let mut stats = LlmStats {
@@ -670,7 +670,7 @@ fn spec_acceptance_clamps_to_hundred_percent() {
         spec_accepted_tokens: Some(250.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(100.0));
 }
 
@@ -683,7 +683,7 @@ fn spec_counter_reset_does_not_create_fake_acceptance() {
         spec_accepted_tokens: Some(900.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Server restart: counters reset below the previous values. No draft
     // progress and no fresh hold -> no acceptance value, no NaN.
@@ -692,76 +692,8 @@ fn spec_counter_reset_does_not_create_fake_acceptance() {
         spec_accepted_tokens: Some(5.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, None);
-}
-
-/// A deterministic mock `/props`/`/metrics`/`/slots` backend.
-///
-/// `respond(path, n)` returns `(status, content_type, body)` for the `n`-th
-/// request to that exact path. Counting per path (never globally) keeps a
-/// sequenced endpoint deterministic even though `sample()` fetches the
-/// three endpoints concurrently. The server thread stops when the handle is
-/// dropped.
-struct MockBackend {
-    base: String,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl MockBackend {
-    fn base(&self) -> &str {
-        &self.base
-    }
-}
-
-impl Drop for MockBackend {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-fn spawn_backend<F>(respond: F) -> MockBackend
-where
-    F: Fn(&str, usize) -> (u16, &'static str, String) + Send + 'static,
-{
-    use std::collections::HashMap;
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock backend");
-    listener.set_nonblocking(true).expect("nonblocking");
-    let addr = listener.local_addr().expect("addr");
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = Arc::clone(&stop);
-    let calls: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
-    thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !stop_flag.load(Ordering::Relaxed) && Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let path = read_request_path(&mut stream).unwrap_or_default();
-                    let index = {
-                        let mut calls = calls.lock().expect("mock call counter");
-                        let entry = calls.entry(path.clone()).or_insert(0);
-                        let index = *entry;
-                        *entry += 1;
-                        index
-                    };
-                    let (status, content_type, body) = respond(&path, index);
-                    write_response(&mut stream, status, content_type, &body);
-                }
-                Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    MockBackend {
-        base: format!("http://{addr}"),
-        stop,
-    }
 }
 
 #[test]
@@ -1148,5 +1080,291 @@ fn a_loopback_endpoint_reaches_the_server_despite_the_ambient_proxy() {
     assert!(
         stats.connected,
         "a loopback endpoint must reach the local server despite the proxy env var"
+    );
+}
+
+#[test]
+fn rate_baselines_record_each_http_response_before_slow_props() {
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut monitor = LlamaMonitor::new(&base).unwrap();
+
+    thread::scope(|scope| {
+        let props_sent = scope.spawn(|| {
+            let mut streams = std::collections::HashMap::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let path = read_request_path(&mut stream).unwrap();
+                streams.insert(path, stream);
+            }
+            write_response(
+                &mut streams.remove("/metrics").unwrap(),
+                200,
+                "text/plain",
+                "llamacpp:prompt_tokens_total 50\n",
+            );
+            thread::sleep(Duration::from_millis(100));
+            write_response(
+                &mut streams.remove("/slots").unwrap(),
+                200,
+                "application/json",
+                "[]",
+            );
+            thread::sleep(Duration::from_millis(300));
+            let sent = Instant::now();
+            write_response(
+                &mut streams.remove("/props").unwrap(),
+                200,
+                "application/json",
+                "{}",
+            );
+            sent
+        });
+
+        let sample = monitor.sample();
+        assert!(sample.metrics_available && sample.slots_available);
+        let props_sent = props_sent.join().unwrap();
+        let metrics_at = monitor.previous_metrics.at.unwrap();
+        let slots_at = monitor.previous_slots.at.unwrap();
+        assert!(metrics_at < slots_at && slots_at < props_sent);
+    });
+}
+
+#[test]
+fn unsupported_props_uses_the_refresh_window() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    monitor.apply_props_result(JsonOutcome::Http(reqwest::StatusCode::NOT_FOUND));
+    assert!(!monitor.props_needs_refresh());
+    monitor.props.last_refresh = Some(Instant::now() - PROPS_REFRESH);
+    assert!(monitor.props_needs_refresh());
+}
+
+#[test]
+fn sglang_separates_live_rates_totals_and_context_capacity() {
+    let backend = spawn_backend(|path, n| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+        let running = if n == 0 { 3 } else { 0 };
+        let generated = if n == 0 { 100 } else { 160 };
+        let body = format!(
+            r#"sglang:num_running_reqs{{priority="",model_name="Model \"A\""}} {running}
+sglang:num_running_reqs{{priority="1",model_name="Model \"A\""}} {running}
+sglang:num_queue_reqs{{priority=""}} 2
+sglang:num_queue_reqs{{priority="1"}} 2
+sglang:gen_throughput{{model_name="Model \"A\"",priority=""}} 24
+sglang:prompt_tokens_total{{is_streaming="true"}} 20
+sglang:prompt_tokens_total{{is_streaming="false"}} 40
+sglang:cached_tokens_total{{cache_source="host"}} 10
+sglang:cached_tokens_total{{cache_source="device"}} 15
+sglang:generation_tokens_total {generated}
+sglang:prefill_effective_tokens_total{{mode="input"}} 30
+sglang:prefill_effective_tokens_total{{other_mode="input",mode="device_hit"}} 900
+sglang:context_len{{engine_type="unified"}} 524288 1700000000000
+sglang:max_total_num_tokens 529984
+sglang:spec_verify_calls_total 50
+sglang:spec_accept_length 3
+sglang:spec_num_draft_tokens{{model_name="Model \"A\"",priority=""}} 4
+sglang:spec_accept_rate{{priority="",model_name="Model \"A\""}} 0.519
+llamacpp:spec_decode_num_drafts_total 7
+"#
+        );
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+
+    let active = monitor.sample();
+    assert!(active.connected && active.metrics_available);
+    assert_eq!(active.backend, crate::domain::ServerBackend::Sglang);
+    assert_eq!(active.model, "Model \"A\"");
+    assert_eq!(active.active_requests, Some(3.0));
+    assert_eq!(active.deferred_requests, Some(2.0));
+    assert_eq!(active.generation_tps, Some(24.0));
+    assert_eq!(active.generation_avg_tps, None);
+    assert_eq!(active.generated_total, Some(100.0));
+    assert_eq!(active.prompt_total, Some(60.0));
+    assert_eq!(active.prompt_cached_total, Some(25.0));
+    assert_eq!(active.prompt_tps, None);
+    assert_eq!(
+        monitor
+            .sglang_prefill
+            .back()
+            .and_then(|(_, counters)| counters.values().next().copied()),
+        Some(30.0)
+    );
+    assert_eq!(active.context_size, 524_288);
+    assert_eq!(active.context_used, None);
+    assert_eq!(active.context_high_watermark, None);
+    assert!(active.spec_enabled);
+    assert_eq!(active.spec_batch_acceptance_pct, Some(51.9));
+    assert_eq!(active.spec_acceptance_pct, None);
+    assert_eq!(active.spec_drafts_total, None);
+    assert_eq!(active.spec_accepted_tokens, None);
+    assert_eq!(active.spec_draft_tokens, None);
+
+    let idle = monitor.sample();
+    assert_eq!(idle.generated_total, Some(160.0));
+    assert_eq!(idle.generation_tps, None);
+    assert_eq!(idle.spec_acceptance_pct, None);
+    assert_eq!(idle.spec_batch_acceptance_pct, None);
+}
+
+#[test]
+fn sglang_decode_uses_only_complete_rates_for_active_ranks() {
+    let backend = spawn_backend(|path, n| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+
+        let (rank_zero_rate, rank_one_running, rank_one_rate) = [
+            (25, Some(1), Some(80)),
+            (25, Some(0), Some(80)),
+            (25, None, Some(80)),
+            (25, Some(1), None),
+            (0, Some(0), None),
+        ][n];
+        let mut body = format!(
+            r#"sglang:num_running_reqs{{model_name="model",dp_rank="0",priority=""}} 1
+sglang:num_running_reqs{{dp_rank="0",priority="1",model_name="model"}} 1
+sglang:gen_throughput{{dp_rank="0",model_name="model"}} {rank_zero_rate}
+"#
+        );
+        if let Some(running) = rank_one_running {
+            body.push_str(&format!(
+                "sglang:num_running_reqs{{dp_rank=\"1\",model_name=\"model\"}} {running}\n"
+            ));
+        }
+        if let Some(rate) = rank_one_rate {
+            body.push_str(&format!(
+                "sglang:gen_throughput{{model_name=\"model\",dp_rank=\"1\"}} {rate}\n"
+            ));
+        }
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+
+    for (running, decode_tps) in [
+        (2.0, Some(105.0)),
+        (1.0, Some(25.0)),
+        (1.0, None),
+        (2.0, None),
+        (1.0, Some(0.0)),
+    ] {
+        let sample = monitor.sample();
+        assert_eq!(sample.active_requests, Some(running));
+        assert_eq!(sample.generation_tps, decode_tps);
+    }
+}
+
+#[test]
+fn sglang_prefill_window_handles_slow_polls_resets_and_missing_counters() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+
+    let series = |value| [(Vec::new(), value)].into_iter().collect();
+    assert_eq!(monitor.sglang_prefill_rate(series(100.0), at(0)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(180.0), at(8)),
+        Some(10.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(200.0), at(10)),
+        Some(10.0)
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(5.0), at(11)), None);
+    assert_eq!(
+        monitor.sglang_prefill_rate(series(30.0), at(12)),
+        Some(25.0)
+    );
+    assert_eq!(
+        monitor.sglang_prefill_rate(Default::default(), at(13)),
+        None
+    );
+    assert_eq!(monitor.sglang_prefill_rate(series(300.0), at(14)), None);
+}
+
+#[test]
+fn vllm_uses_per_engine_deltas_and_keeps_cache_tokens_out_of_live_prefill() {
+    let backend = spawn_backend(|path, sample| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+
+        let (generated_a, generated_b) = [(50, 100), (55, 110), (1, 200), (2, 201)][sample];
+        let mut body = String::new();
+        for (engine, generated) in [generated_a, generated_b].into_iter().enumerate() {
+            let labels = format!(r#"model_name="vLLM Test",engine="{engine}""#);
+            body.push_str(&format!(
+                r#"vllm:num_requests_running{{{labels}}} 1
+vllm:num_requests_waiting{{{labels}}} 2
+vllm:num_requests_waiting_by_reason{{{labels},reason="capacity"}} 2
+vllm:prompt_tokens_total{{{labels}}} {}
+vllm:prompt_tokens_cached_total{{{labels}}} {}
+vllm:prompt_tokens_by_source_total{{{labels},source="local_compute"}} {}
+vllm:generation_tokens_total{{{labels}}} {generated}
+"#,
+                100 + 100 * sample,
+                50 + 90 * sample,
+                50 + 10 * sample
+            ));
+        }
+        (200, "text/plain", body)
+    });
+
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let first = monitor.sample();
+    assert_eq!(first.backend, crate::domain::ServerBackend::Vllm);
+    assert_eq!(first.model, "vLLM Test");
+    assert_eq!(first.active_requests, Some(2.0));
+    assert_eq!(first.deferred_requests, Some(4.0));
+    assert_eq!(first.prompt_total, Some(200.0));
+    assert_eq!(first.prompt_cached_total, Some(100.0));
+    assert_eq!(first.generation_tps, None);
+
+    let second = monitor.sample();
+    let computed = second.prompt_tps.unwrap();
+    let generated = second.generation_tps.unwrap();
+    // Two engines computed 20 prompt tokens and generated 15 tokens over
+    // the same interval. The other 180 prompt tokens came from cache.
+    assert!((computed / generated - 20.0 / 15.0).abs() < 1e-10);
+    assert_eq!(second.generation_avg_tps, None);
+
+    let reset = monitor.sample();
+    assert_eq!(reset.generated_total, Some(201.0));
+    assert_eq!(reset.generation_tps, None);
+    assert!(reset.prompt_tps.is_some());
+    assert!(monitor.sample().generation_tps.is_some());
+}
+
+#[test]
+fn sglang_prefill_detects_a_rank_reset_hidden_by_the_total() {
+    fn parse(body: &str) -> crate::sglang::PrefillCounters {
+        parse_metrics_body(body).sglang.unwrap().prefill_tokens
+    }
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    for (second, rank0, rank1, want) in [
+        (0, 100, 200, None),
+        (1, 120, 230, Some(50.0)),
+        (2, 1, 500, None),
+        (3, 10, 510, Some(19.0)),
+    ] {
+        let counters = parse(&format!(
+            "sglang:prefill_effective_tokens_total{{mode=\"input\",dp_rank=\"0\"}} {rank0}\n\
+             sglang:prefill_effective_tokens_total{{dp_rank=\"1\",mode=\"input\"}} {rank1}"
+        ));
+        assert_eq!(
+            monitor.sglang_prefill_rate(counters, start + Duration::from_secs(second)),
+            want
+        );
+    }
+    let single_rank =
+        parse("sglang:prefill_effective_tokens_total{dp_rank=\"0\",mode=\"input\"} 11");
+    assert_eq!(
+        monitor.sglang_prefill_rate(single_rank, start + Duration::from_secs(4)),
+        None
     );
 }
