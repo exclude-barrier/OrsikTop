@@ -240,8 +240,17 @@ pub(crate) fn read_load_average() -> Option<(f64, f64, f64)> {
     ))
 }
 
+/// Average `cpu MHz` from `/proc/cpuinfo`, the fallback when cpufreq is absent.
+///
+/// x86 kernels compute a live value only with APERF/MPERF. Without that flag
+/// (WSL2, most VMs) the field is the fixed TSC frequency, so it is reported as
+/// unavailable instead of as a clock that never moves.
 pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
     let text = sys.read_to_string(&PathBuf::from("/proc/cpuinfo"))?;
+    parse_cpu_frequency_mhz(&text)
+}
+
+fn parse_cpu_frequency_mhz(text: &str) -> Option<f64> {
     let mut total = 0.0;
     let mut count = 0u64;
 
@@ -249,6 +258,9 @@ pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
+        if key.trim() == "flags" && !value.split_whitespace().any(|flag| flag == "aperfmperf") {
+            return None;
+        }
         if key.trim() != "cpu MHz" {
             continue;
         }
@@ -262,4 +274,33 @@ pub(crate) fn read_cpu_frequency_mhz(sys: &dyn Sys) -> Option<f64> {
     }
 
     (count > 0).then_some(total / count as f64)
+}
+
+#[cfg(test)]
+mod cpu_frequency_tests {
+    use super::parse_cpu_frequency_mhz;
+
+    #[test]
+    fn averages_live_cpuinfo_frequency() {
+        let text =
+            "processor\t: 0\nflags\t\t: fpu constant_tsc aperfmperf\ncpu MHz\t\t: 4000.0\n\n\
+                    processor\t: 1\nflags\t\t: fpu constant_tsc aperfmperf\ncpu MHz\t\t: 3000.0\n";
+        assert_eq!(parse_cpu_frequency_mhz(text), Some(3500.0));
+    }
+
+    #[test]
+    fn static_tsc_frequency_without_aperfmperf_is_unavailable() {
+        // WSL2 / Hyper-V guest: constant 3187 MHz, no APERF/MPERF.
+        let text =
+            "processor\t: 0\nflags\t\t: fpu constant_tsc hypervisor\ncpu MHz\t\t: 3187.199\n";
+        assert_eq!(parse_cpu_frequency_mhz(text), None);
+    }
+
+    #[test]
+    fn cpuinfo_without_flags_line_keeps_reported_frequency() {
+        assert_eq!(
+            parse_cpu_frequency_mhz("cpu MHz\t\t: 2000.0\n"),
+            Some(2000.0)
+        );
+    }
 }

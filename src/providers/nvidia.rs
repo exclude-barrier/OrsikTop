@@ -352,6 +352,11 @@ impl NvidiaGpuProvider {
     /// Resolve the selection to a sample target. `None` when the selection
     /// matches nothing; `Some(Err(..))` when the device handle cannot be
     /// opened.
+    /// Whether NVML initialized and enumerated at least one device.
+    pub(crate) fn has_devices(&self) -> bool {
+        self.nvml.is_some() && (!self.devices.is_empty() || !self.mig_children.is_empty())
+    }
+
     fn resolve_sample<'nvml>(
         &self,
         nvml: &'nvml Nvml,
