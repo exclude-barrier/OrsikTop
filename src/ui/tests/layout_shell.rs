@@ -1301,3 +1301,26 @@ fn render_gpu_panel(gpu: &GpuStats, width: u16, height: u16) -> String {
         .map(ratatui::buffer::Cell::symbol)
         .collect()
 }
+
+#[test]
+fn gpu_io_shows_positive_pcie_traffic_below_one_percent() {
+    let mut gpu = GpuStats {
+        available: true,
+        pcie_rx_mb_s: Some(56.5),
+        pcie_tx_mb_s: Some(33.7),
+        pcie_link_speed_gts: Some(32.0),
+        pcie_link_width: Some(16),
+        ..Default::default()
+    };
+    let text = render_gpu_panel(&gpu, 150, 6);
+    assert!(text.contains("<1%"), "{text}");
+
+    gpu.pcie_rx_mb_s = Some(0.0);
+    gpu.pcie_tx_mb_s = Some(0.0);
+    let text = render_gpu_panel(&gpu, 150, 6);
+    assert!(text.contains(" 0%") && !text.contains("<1%"), "{text}");
+
+    gpu.pcie_rx_mb_s = Some(56.5);
+    gpu.pcie_link_width = None;
+    assert!(!render_gpu_panel(&gpu, 150, 6).contains("<1%"));
+}

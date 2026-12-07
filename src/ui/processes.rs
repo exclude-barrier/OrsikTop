@@ -72,7 +72,14 @@ pub(super) fn grouped_process_rows_filtered<'a>(
             program,
             cpu_pct: members.iter().map(|process| process.cpu_pct).sum(),
             memory_bytes: members.iter().map(|process| process.memory_bytes).sum(),
-            gpu_bytes: members.iter().map(|process| process.gpu_bytes()).sum(),
+            gpu_bytes: members
+                .iter()
+                .map(|process| process.gpu_bytes())
+                .fold(0, u64::saturating_add),
+            vram_bytes: members
+                .iter()
+                .filter_map(|process| process.vram_bytes())
+                .reduce(u64::saturating_add),
             // Aggregate only when every member's thread count is known: a
             // partial sum would present an unknown as a verified total.
             threads: members
@@ -120,6 +127,7 @@ pub(super) fn grouped_process_rows_filtered<'a>(
             cpu_pct: group.cpu_pct,
             memory_bytes: group.memory_bytes,
             gpu_bytes: group.gpu_bytes,
+            vram_bytes: group.vram_bytes,
             threads: group.threads,
             expanded,
         });
@@ -265,24 +273,27 @@ pub(super) fn draw_processes(
     let has_scrollbar = rows.len() > scroll_visible && scroll_visible > 0;
     let table_width = inner.width.saturating_sub(u16::from(has_scrollbar));
     let wide = table_width >= 96;
+    let columns = ProcessGpuColumns::for_table(table_width, processes);
     let header = if wide {
         process_header_wide(
             table_width as usize,
             state.process_sort_key,
             state.process_sort_desc,
+            columns,
         )
     } else {
         process_header_compact(
             table_width as usize,
             state.process_sort_key,
             state.process_sort_desc,
+            columns,
         )
     };
     frame.render_widget(
         Paragraph::new(header),
         Rect::new(inner.x, inner.y, table_width, 1),
     );
-    state.process_header_hits = process_header_hits(inner, table_width, wide);
+    state.process_header_hits = process_header_hits(inner, table_width, wide, columns);
 
     let body = Rect::new(
         inner.x,
@@ -313,9 +324,9 @@ pub(super) fn draw_processes(
                 let is_selected = state.process_selected_pid == Some(process.identity())
                     || state.process_pinned_pid == Some(process.identity());
                 lines.push(if wide {
-                    process_line_wide(process, table_width as usize, is_selected, child)
+                    process_line_wide(process, table_width as usize, is_selected, child, columns)
                 } else {
-                    process_line_compact(process, table_width as usize, is_selected, child)
+                    process_line_compact(process, table_width as usize, is_selected, child, columns)
                 });
             }
             ProcessDisplayRow::Group {
@@ -324,6 +335,7 @@ pub(super) fn draw_processes(
                 cpu_pct,
                 memory_bytes,
                 gpu_bytes,
+                vram_bytes,
                 threads,
                 expanded,
             } => {
@@ -336,10 +348,12 @@ pub(super) fn draw_processes(
                         cpu_pct,
                         memory_bytes,
                         gpu_bytes,
+                        vram_bytes,
                         threads,
                         expanded,
                         is_selected,
                         table_width as usize,
+                        columns,
                     )
                 } else {
                     process_group_line_compact(
@@ -347,10 +361,12 @@ pub(super) fn draw_processes(
                         count,
                         cpu_pct,
                         memory_bytes,
+                        vram_bytes,
                         threads,
                         expanded,
                         is_selected,
                         table_width as usize,
+                        columns,
                     )
                 });
             }
@@ -431,7 +447,7 @@ pub(super) fn process_sort_name(key: ProcessSortKey) -> &'static str {
         ProcessSortKey::Pid => "PID",
         ProcessSortKey::Program => "PROGRAM",
         ProcessSortKey::Cpu => "CPU",
-        ProcessSortKey::Memory => "MEM",
+        ProcessSortKey::Memory => "RAM",
         ProcessSortKey::Threads => "THR",
     }
 }
@@ -475,10 +491,77 @@ pub(super) fn process_header_button(
     Span::styled(cell, style)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ProcessGpuColumns {
+    pub(super) gpu: bool,
+    pub(super) vram: bool,
+}
+
+impl ProcessGpuColumns {
+    fn for_table(width: u16, processes: &[ProcessStats]) -> Self {
+        let vram = width >= 64
+            && processes
+                .iter()
+                .any(|process| process.vram_bytes().is_some());
+        // Retain the general GPU memory column for DRM-only and mixed systems.
+        let gpu = width >= 96
+            && (!vram
+                || processes
+                    .iter()
+                    .flat_map(|process| &process.gpu)
+                    .any(|device| device.nvml_used_bytes.is_none() && device.resident_bytes > 0));
+        Self { gpu, vram }
+    }
+
+    fn width(self) -> usize {
+        7 * (usize::from(self.gpu) + usize::from(self.vram))
+    }
+
+    fn program_width(self, width: usize) -> usize {
+        width.saturating_sub(7 + 7 + 9 + 6 + self.width()).max(8)
+    }
+
+    fn command_width(self, width: usize) -> usize {
+        width
+            .saturating_sub(7 + 17 + 7 + 9 + 6 + self.width())
+            .max(12)
+    }
+
+    fn add_headers(self, line: &mut Line<'static>) {
+        for (visible, label) in [(self.gpu, "GPU"), (self.vram, "VRAM")] {
+            if visible {
+                line.spans.push(Span::styled(
+                    format!(" {label:>6}"),
+                    Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+    }
+
+    fn add_values(
+        self,
+        line: &mut Line<'static>,
+        gpu_bytes: u64,
+        vram_bytes: Option<u64>,
+        selected: bool,
+    ) {
+        let style = process_cell_style(CYAN, selected, false);
+        if self.gpu {
+            line.spans
+                .push(Span::styled(format!(" {:>6}", gpu_cell(gpu_bytes)), style));
+        }
+        if self.vram {
+            let vram = vram_bytes.map_or_else(|| "—".to_string(), compact_memory);
+            line.spans.push(Span::styled(format!(" {vram:>6}"), style));
+        }
+    }
+}
+
 pub(super) fn process_header_hits(
     inner: Rect,
     table_width: u16,
     wide: bool,
+    columns: ProcessGpuColumns,
 ) -> Vec<ProcessHeaderHit> {
     let width = table_width as usize;
     let mut hits = Vec::with_capacity(5);
@@ -496,10 +579,10 @@ pub(super) fn process_header_hits(
             key: ProcessSortKey::Program,
         });
         x = x.saturating_add(16);
-        let command_width = width.saturating_sub(7 + 17 + 7 + 9 + 6 + 7).max(12) as u16;
+        let command_width = columns.command_width(width) as u16;
         x = x.saturating_add(command_width);
     } else {
-        let program_width = width.saturating_sub(7 + 7 + 9 + 6).max(8) as u16;
+        let program_width = columns.program_width(width) as u16;
         hits.push(ProcessHeaderHit {
             rect: Rect::new(x, inner.y, program_width, 1),
             key: ProcessSortKey::Program,
@@ -561,10 +644,10 @@ pub(super) fn process_header_compact(
     width: usize,
     active: ProcessSortKey,
     descending: bool,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 7 + 9 + 6;
-    let program_width = width.saturating_sub(fixed).max(10);
-    Line::from(vec![
+    let program_width = columns.program_width(width);
+    let mut line = Line::from(vec![
         Span::raw(" "),
         process_header_button("PID", ProcessSortKey::Pid, active, descending, 6, false),
         process_header_button(
@@ -577,20 +660,22 @@ pub(super) fn process_header_compact(
         ),
         process_header_button("CPU", ProcessSortKey::Cpu, active, descending, 6, true),
         Span::raw(" "),
-        process_header_button("MEM", ProcessSortKey::Memory, active, descending, 8, true),
+        process_header_button("RAM", ProcessSortKey::Memory, active, descending, 8, true),
         Span::raw(" "),
         process_header_button("THR", ProcessSortKey::Threads, active, descending, 5, true),
-    ])
+    ]);
+    columns.add_headers(&mut line);
+    line
 }
 
 pub(super) fn process_header_wide(
     width: usize,
     active: ProcessSortKey,
     descending: bool,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 17 + 7 + 9 + 6 + 7;
-    let command_width = width.saturating_sub(fixed).max(12);
-    Line::from(vec![
+    let command_width = columns.command_width(width);
+    let mut line = Line::from(vec![
         Span::raw(" "),
         process_header_button("PID", ProcessSortKey::Pid, active, descending, 6, false),
         process_header_button(
@@ -607,15 +692,12 @@ pub(super) fn process_header_wide(
         ),
         process_header_button("CPU", ProcessSortKey::Cpu, active, descending, 6, true),
         Span::raw(" "),
-        process_header_button("MEM", ProcessSortKey::Memory, active, descending, 8, true),
+        process_header_button("RAM", ProcessSortKey::Memory, active, descending, 8, true),
         Span::raw(" "),
         process_header_button("THR", ProcessSortKey::Threads, active, descending, 5, true),
-        Span::raw(" "),
-        Span::styled(
-            format!("{:<6}", "GPU"),
-            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
-        ),
-    ])
+    ]);
+    columns.add_headers(&mut line);
+    line
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -624,19 +706,20 @@ pub(super) fn process_group_line_compact(
     count: usize,
     cpu_pct: f64,
     memory_bytes: u64,
+    vram_bytes: Option<u64>,
     threads: Option<usize>,
     expanded: bool,
     selected: bool,
     width: usize,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 7 + 9 + 6;
-    let program_width = width.saturating_sub(fixed).max(8);
+    let program_width = columns.program_width(width);
     let arrow = if expanded { "▾" } else { "▸" };
     let program = fit_cell(&format!("{arrow} ×{count} {program}"), program_width);
     let cpu = process_cpu_color(cpu_pct);
     let marker = if selected { "›" } else { " " };
 
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(
             format!("{marker}{:<6}", "—"),
             process_cell_style(MUTED, selected, false),
@@ -657,7 +740,9 @@ pub(super) fn process_group_line_compact(
             format!(" {:>5}", thread_cell(threads)),
             process_cell_style(MUTED, selected, false),
         ),
-    ])
+    ]);
+    columns.add_values(&mut line, 0, vram_bytes, selected);
+    line
 }
 
 pub(super) fn process_line_compact(
@@ -665,9 +750,9 @@ pub(super) fn process_line_compact(
     width: usize,
     selected: bool,
     child: bool,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 7 + 9 + 6;
-    let program_width = width.saturating_sub(fixed).max(8);
+    let program_width = columns.program_width(width);
     let program = fit_cell(&process.program, program_width);
     let cpu = process_cpu_color(process.cpu_pct);
     let program_bold = is_llm_process(&process.program, &process.command);
@@ -679,7 +764,7 @@ pub(super) fn process_line_compact(
         " "
     };
 
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(
             format!("{marker}{:<6}", process.pid),
             process_cell_style(MUTED, selected, false),
@@ -704,7 +789,9 @@ pub(super) fn process_line_compact(
             format!(" {:>5}", thread_cell(process.threads)),
             process_cell_style(MUTED, selected, false),
         ),
-    ])
+    ]);
+    columns.add_values(&mut line, 0, process.vram_bytes(), selected);
+    line
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -714,21 +801,21 @@ pub(super) fn process_group_line_wide(
     cpu_pct: f64,
     memory_bytes: u64,
     gpu_bytes: u64,
+    vram_bytes: Option<u64>,
     threads: Option<usize>,
     expanded: bool,
     selected: bool,
     width: usize,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 17 + 7 + 9 + 6 + 7;
-    let command_width = width.saturating_sub(fixed).max(12);
+    let command_width = columns.command_width(width);
     let arrow = if expanded { "▾" } else { "▸" };
     let program = fit_cell(&format!("{arrow} {program}"), 16);
     let command = fit_cell(&format!("×{count} · {count} processes"), command_width);
     let cpu = process_cpu_color(cpu_pct);
     let marker = if selected { "›" } else { " " };
-    let gpu_text = gpu_cell(gpu_bytes);
 
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(
             format!("{marker}{:<6}", "—"),
             process_cell_style(MUTED, selected, false),
@@ -753,11 +840,9 @@ pub(super) fn process_group_line_wide(
             format!(" {:>5}", thread_cell(threads)),
             process_cell_style(MUTED, selected, false),
         ),
-        Span::styled(
-            format!(" {:>6}", gpu_text),
-            process_cell_style(CYAN, selected, false),
-        ),
-    ])
+    ]);
+    columns.add_values(&mut line, gpu_bytes, vram_bytes, selected);
+    line
 }
 
 pub(super) fn process_line_wide(
@@ -765,14 +850,13 @@ pub(super) fn process_line_wide(
     width: usize,
     selected: bool,
     child: bool,
+    columns: ProcessGpuColumns,
 ) -> Line<'static> {
-    let fixed = 7 + 17 + 7 + 9 + 6 + 7;
-    let command_width = width.saturating_sub(fixed).max(12);
+    let command_width = columns.command_width(width);
     let program = fit_cell(&process.program, 16);
     let command = fit_cell(&process.command, command_width);
     let cpu = process_cpu_color(process.cpu_pct);
     let program_bold = is_llm_process(&process.program, &process.command);
-    let gpu_text = gpu_cell(process.gpu_bytes());
     let marker = if selected {
         "›"
     } else if child {
@@ -781,7 +865,7 @@ pub(super) fn process_line_wide(
         " "
     };
 
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(
             format!("{marker}{:<6}", process.pid),
             process_cell_style(MUTED, selected, false),
@@ -810,11 +894,14 @@ pub(super) fn process_line_wide(
             format!(" {:>5}", thread_cell(process.threads)),
             process_cell_style(MUTED, selected, false),
         ),
-        Span::styled(
-            format!(" {:>6}", gpu_text),
-            process_cell_style(CYAN, selected, false),
-        ),
-    ])
+    ]);
+    columns.add_values(
+        &mut line,
+        process.gpu_bytes(),
+        process.vram_bytes(),
+        selected,
+    );
+    line
 }
 
 pub(super) fn process_cell_style(color: Color, selected: bool, bold: bool) -> Style {

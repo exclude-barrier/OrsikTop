@@ -366,6 +366,7 @@ impl LlamaMonitor {
                 }
             }
             stats.spec_enabled |= sglang.spec_enabled;
+            stats.spec_batch_acceptance_pct = sglang.spec_batch_acceptance_pct;
             // Completed-request totals are reported separately from live rates.
             stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
             stats.generation_tps = sglang.decode_tps;

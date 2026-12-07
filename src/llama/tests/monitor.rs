@@ -1166,7 +1166,8 @@ sglang:context_len{{engine_type="unified"}} 524288 1700000000000
 sglang:max_total_num_tokens 529984
 sglang:spec_verify_calls_total 50
 sglang:spec_accept_length 3
-sglang:spec_num_draft_tokens 4
+sglang:spec_num_draft_tokens{{model_name="Model \"A\"",priority=""}} 4
+sglang:spec_accept_rate{{priority="",model_name="Model \"A\""}} 0.519
 llamacpp:spec_decode_num_drafts_total 7
 "#
         );
@@ -1197,6 +1198,8 @@ llamacpp:spec_decode_num_drafts_total 7
     assert_eq!(active.context_used, None);
     assert_eq!(active.context_high_watermark, None);
     assert!(active.spec_enabled);
+    assert_eq!(active.spec_batch_acceptance_pct, Some(51.9));
+    assert_eq!(active.spec_acceptance_pct, None);
     assert_eq!(active.spec_drafts_total, None);
     assert_eq!(active.spec_accepted_tokens, None);
     assert_eq!(active.spec_draft_tokens, None);
@@ -1205,6 +1208,7 @@ llamacpp:spec_decode_num_drafts_total 7
     assert_eq!(idle.generated_total, Some(160.0));
     assert_eq!(idle.generation_tps, None);
     assert_eq!(idle.spec_acceptance_pct, None);
+    assert_eq!(idle.spec_batch_acceptance_pct, None);
 }
 
 #[test]

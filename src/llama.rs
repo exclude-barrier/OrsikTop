@@ -135,6 +135,8 @@ pub struct LlmStats {
     pub spec_is_mtp: bool,
     pub spec_n_max: Option<u64>,
     pub spec_acceptance_pct: Option<f64>,
+    /// Direct acceptance ratio from the backend's latest reported batch.
+    pub spec_batch_acceptance_pct: Option<f64>,
     pub error: String,
 }
 

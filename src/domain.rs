@@ -58,6 +58,14 @@ impl ProcessStats {
             total.saturating_add(gpu.nvml_used_bytes.unwrap_or(gpu.resident_bytes))
         })
     }
+
+    /// Observed memory from the driver's explicit per-process VRAM readings.
+    pub fn vram_bytes(&self) -> Option<u64> {
+        self.gpu
+            .iter()
+            .filter_map(|gpu| gpu.nvml_used_bytes)
+            .reduce(u64::saturating_add)
+    }
 }
 
 /// Robust identity for a running process.

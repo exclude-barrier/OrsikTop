@@ -21,7 +21,7 @@
 //! (die Kante kann frei bleiben, wenn ein breites Zeichen nicht ganz passt),
 //! nicht `== width`; exakte Breite erzeugt erst `pad_cell`.
 
-use super::processes::{process_line_compact, process_line_wide};
+use super::processes::{process_line_compact, process_line_wide, ProcessGpuColumns};
 use super::system::system_panel_title;
 use super::widgets::{display_width, fit_cell, pad_cell, truncate_title};
 use super::{draw_llm, GpuMapping, LlmStats, UiState};
@@ -268,6 +268,15 @@ fn system_panel_title_stays_within_panel_width_with_cjk_model() {
 // 3. Prozesszeilen: CJK-Programmname verschiebt CPU/MEM/THR/GPU nicht
 // ---------------------------------------------------------------------------
 
+const GPU_ONLY: ProcessGpuColumns = ProcessGpuColumns {
+    gpu: true,
+    vram: false,
+};
+const NO_GPU_COLUMNS: ProcessGpuColumns = ProcessGpuColumns {
+    gpu: false,
+    vram: false,
+};
+
 #[test]
 fn process_line_wide_cjk_program_keeps_metric_columns() {
     // 9 CJK-Zeichen = 18 Spalten > 16-Spalten-Zelle → muss gekürzt werden.
@@ -276,8 +285,15 @@ fn process_line_wide_cjk_program_keeps_metric_columns() {
         100,
         false,
         false,
+        GPU_ONLY,
     );
-    let ascii = process_line_wide(&process("python3", "-m http.server"), 100, false, false);
+    let ascii = process_line_wide(
+        &process("python3", "-m http.server"),
+        100,
+        false,
+        false,
+        GPU_ONLY,
+    );
 
     // pid-Zelle (7) + Programmzelle (16, per pad_cell fix) + Commandzelle
     // (width - fixed = 100 - 53 = 47): CPU beginnt in beiden Zeilen an
@@ -317,8 +333,20 @@ fn process_line_wide_cjk_program_keeps_metric_columns() {
 
 #[test]
 fn process_line_compact_cjk_program_keeps_metric_columns() {
-    let cjk = process_line_compact(&process("日本語プログラム", "-m llama"), 80, false, false);
-    let ascii = process_line_compact(&process("python3", "-m http.server"), 80, false, false);
+    let cjk = process_line_compact(
+        &process("日本語プログラム", "-m llama"),
+        80,
+        false,
+        false,
+        NO_GPU_COLUMNS,
+    );
+    let ascii = process_line_compact(
+        &process("python3", "-m http.server"),
+        80,
+        false,
+        false,
+        NO_GPU_COLUMNS,
+    );
 
     // Compact: fixed = 7+7+9+6 → Programmzelle 51 Spalten; pid(7) davor.
     for line in [&cjk, &ascii] {
@@ -341,8 +369,9 @@ fn process_line_wide_truncates_long_cjk_command_without_shifting_columns() {
         100,
         false,
         false,
+        GPU_ONLY,
     );
-    let ascii = process_line_wide(&process("llama", "plain"), 100, false, false);
+    let ascii = process_line_wide(&process("llama", "plain"), 100, false, false, GPU_ONLY);
     assert_eq!(span_column(&long, "12.5"), span_column(&ascii, "12.5"));
     assert_eq!(span_column(&long, "256M"), span_column(&ascii, "256M"));
     assert_eq!(line_width(&long), line_width(&ascii));

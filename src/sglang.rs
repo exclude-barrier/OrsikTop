@@ -15,15 +15,18 @@ pub(crate) struct SglangMetrics {
     pub prefill_tokens: PrefillCounters,
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
+    pub spec_batch_acceptance_pct: Option<f64>,
 }
 
 #[derive(Default)]
-struct DecodeRank {
+struct SchedulerRank {
     running: Option<f64>,
     throughput: Option<f64>,
+    spec_configured: bool,
+    spec_rate: Option<f64>,
 }
 
-fn active_decode_tps(ranks: impl Iterator<Item = DecodeRank>) -> Option<f64> {
+fn active_decode_tps<'a>(ranks: impl Iterator<Item = &'a SchedulerRank>) -> Option<f64> {
     let mut total = None;
     for rank in ranks {
         // An idle rank may still export its last rate. Rates for active ranks
@@ -33,6 +36,20 @@ fn active_decode_tps(ranks: impl Iterator<Item = DecodeRank>) -> Option<f64> {
         }
     }
     total.filter(|value| value.is_finite())
+}
+
+fn batch_acceptance_pct<'a>(ranks: impl Iterator<Item = &'a SchedulerRank>) -> Option<f64> {
+    let mut active = None;
+    for rank in ranks {
+        if rank.running? > 0.0 && active.replace(rank).is_some() {
+            return None;
+        }
+    }
+    let rank = active?;
+    let rate = rank.spec_rate?;
+    // The reporter initializes the gauge to zero, including when speculative
+    // decoding is disabled. A zero needs evidence of a configured spec mode.
+    (rank.spec_configured || rate > 0.0).then_some(rate * 100.0)
 }
 
 /// Detect SGLang using parsed samples and keep only its own telemetry. Request
@@ -47,7 +64,8 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut capacities = std::collections::BTreeSet::new();
     let mut prefill_valid = true;
     let mut decode_valid = true;
-    let mut decode_ranks = BTreeMap::<_, DecodeRank>::new();
+    let mut spec_valid = true;
+    let mut ranks = BTreeMap::<_, SchedulerRank>::new();
     let mut canonical: Vec<MetricSample> = Vec::new();
     for sample in samples
         .iter()
@@ -62,9 +80,17 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             continue;
         }
         let name = match sample.name.as_str() {
-            "sglang:num_running_reqs" | "sglang:gen_throughput" => {
+            "sglang:num_running_reqs"
+            | "sglang:gen_throughput"
+            | "sglang:spec_accept_rate"
+            | "sglang:spec_num_draft_tokens" => {
                 let Some(mut series) = metric_series(sample) else {
-                    decode_valid = false;
+                    if matches!(
+                        sample.name.as_str(),
+                        "sglang:num_running_reqs" | "sglang:gen_throughput"
+                    ) {
+                        decode_valid = false;
+                    }
                     continue;
                 };
                 if series
@@ -76,13 +102,27 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
                 // The aggregate may carry priority="" when scheduling by
                 // priority is enabled. It still belongs to the same rank.
                 series.retain(|(label, _)| label != "priority");
-                let rank = decode_ranks.entry(series).or_default();
-                if sample.name == "sglang:gen_throughput" {
-                    decode_valid &= rank.throughput.replace(sample.value).is_none();
-                    continue;
+                let rank = ranks.entry(series).or_default();
+                match sample.name.as_str() {
+                    "sglang:num_running_reqs" => {
+                        decode_valid &= rank.running.replace(sample.value).is_none();
+                        "llamacpp:requests_processing"
+                    }
+                    "sglang:gen_throughput" => {
+                        decode_valid &= rank.throughput.replace(sample.value).is_none();
+                        continue;
+                    }
+                    "sglang:spec_accept_rate" => {
+                        spec_valid &=
+                            sample.value <= 1.0 && rank.spec_rate.replace(sample.value).is_none();
+                        continue;
+                    }
+                    _ => {
+                        rank.spec_configured |= sample.value > 0.0;
+                        sglang.spec_enabled |= rank.spec_configured;
+                        continue;
+                    }
                 }
-                decode_valid &= rank.running.replace(sample.value).is_none();
-                "llamacpp:requests_processing"
             }
             "sglang:num_queue_reqs" => {
                 if metric_label(sample, "priority").is_some_and(|priority| !priority.is_empty()) {
@@ -113,7 +153,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
                 }
                 continue;
             }
-            "sglang:spec_num_draft_tokens" | "sglang:spec_verify_calls_total" => {
+            "sglang:spec_verify_calls_total" => {
                 sglang.spec_enabled |= sample.value > 0.0;
                 continue;
             }
@@ -143,7 +183,15 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         sglang.prefill_tokens.clear();
     }
     if decode_valid {
-        sglang.decode_tps = active_decode_tps(decode_ranks.into_values());
+        let reported = ranks
+            .values()
+            .filter(|rank| rank.running.is_some() || rank.throughput.is_some());
+        sglang.decode_tps = active_decode_tps(reported.clone());
+        if spec_valid {
+            // A batch ratio has no common denominator across ranks.
+            sglang.spec_batch_acceptance_pct = batch_acceptance_pct(reported);
+            sglang.spec_enabled |= sglang.spec_batch_acceptance_pct.is_some();
+        }
     }
     canonical.retain(|sample| sample.value.is_finite());
     *samples = canonical;

@@ -1596,3 +1596,46 @@ fn captured_vllm_metrics_work_with_and_without_engine_labels() {
         }
     }
 }
+
+#[test]
+fn sglang_batch_acceptance_requires_a_valid_rate_for_one_active_rank() {
+    let parse_acceptance = |body: &str| {
+        parse_metrics_body(body)
+            .sglang
+            .unwrap()
+            .spec_batch_acceptance_pct
+    };
+    let active = r#"sglang:num_running_reqs{dp_rank="0"} 1
+sglang:spec_num_draft_tokens{dp_rank="0"} 4
+"#;
+    assert_eq!(
+        parse_acceptance(&format!(
+            "{active}sglang:spec_accept_rate{{dp_rank=\"0\"}} 0"
+        )),
+        Some(0.0)
+    );
+    for rate in ["-0.1", "1.01", "NaN"] {
+        assert_eq!(
+            parse_acceptance(&format!(
+                "{active}sglang:spec_accept_rate{{dp_rank=\"0\"}} {rate}"
+            )),
+            None
+        );
+    }
+    assert_eq!(
+        parse_acceptance(
+            r#"sglang:num_running_reqs{dp_rank="0"} 1
+sglang:num_running_reqs{dp_rank="1"} 1
+sglang:spec_accept_rate{dp_rank="0"} 0.4
+sglang:spec_accept_rate{dp_rank="1"} 0.9"#
+        ),
+        None
+    );
+    assert_eq!(
+        parse_acceptance(
+            r#"sglang:num_running_reqs{dp_rank="0"} 1
+sglang:spec_accept_rate{dp_rank="0"} 0"#
+        ),
+        None
+    );
+}
