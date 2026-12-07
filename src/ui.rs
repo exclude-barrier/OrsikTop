@@ -51,12 +51,11 @@ pub use draw::{rect_contains, refresh_controls};
 use gpu_panel::{draw_gpu, enc_dec_idle};
 #[cfg(test)]
 use gpu_panel::{gpu_attribution_label, gpu_in_mapping};
+use history::{draw_history, observe_llm_into, push_history_at};
 #[cfg(test)]
 use history::{
-    braille_char, llm_rate_history_has_activity, resample_history, smooth_llm_sample_interval,
-    trend_lines,
+    llm_rate_history_has_activity, resample_history, smooth_llm_sample_interval, trend_lines,
 };
-use history::{draw_history, observe_llm_into, push_history_at};
 use llm::{draw_llm, friendly_llm_error, llm_link_status, metrics_unavailable_reason};
 #[cfg(test)]
 use llm::{

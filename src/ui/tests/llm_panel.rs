@@ -850,9 +850,17 @@ fn hero_line_shows_live_decode_prefill_and_context() {
     let text = render_llm_panel(&llm, 100, 14);
     assert!(text.contains("STATE"), "{text}");
     assert!(text.contains("GENERATING"), "{text}");
-    assert!(text.contains("DECODE 119.9 tok/s"), "{text}");
-    assert!(text.contains("PREFILL 5.0 tok/s"), "{text}");
-    assert!(text.contains("CTX 10.0%"), "{text}");
+    // KPI row: labels above their values.
+    for needle in [
+        "DECODE",
+        "PREFILL",
+        "CONTEXT",
+        "119.9 tok/s",
+        "5.0 tok/s",
+        "10.0%",
+    ] {
+        assert!(text.contains(needle), "{needle} missing:\n{text}");
+    }
 }
 
 #[test]

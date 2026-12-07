@@ -450,13 +450,13 @@ fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
         "die Einheit darf vollständig entfallen, got: {ctx:?}"
     );
     // Kein CJK-Zeichen des Modellnamens wird durch eine Zeilengrenze
-    // halbiert: die Modellzeile enthält nur ganze Zeichen (Buffer liefert
-    // pro Zelle genau ein Symbol; ein halbiertes Zeichen wäre ein Lücken-
-    // oder Ersatzzeichen).
+    // halbiert: der Modellname steht im Panel-Titel und enthält nur ganze
+    // Zeichen (Buffer liefert pro Zelle genau ein Symbol; ein halbiertes
+    // Zeichen wäre ein Lücken- oder Ersatzzeichen).
     let model_row = rows
         .iter()
-        .find(|row| row.contains("MODEL"))
-        .expect("MODEL-Zeile fehlt");
+        .find(|row| row.contains("LLM"))
+        .expect("Titelzeile mit Modellname fehlt");
     assert!(
         !model_row.contains('\u{FFFD}') && !model_row.contains('?'),
         "MODEL-Zeile zeigt Ersatzzeichen (halbiertes Zeichen?): {model_row:?}"

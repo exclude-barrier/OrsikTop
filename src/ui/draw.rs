@@ -132,7 +132,7 @@ pub fn draw(
         selected_server,
         overflow.len(),
     );
-    draw_gpu(frame, rows[1], gpu, gpu_map);
+    draw_gpu(frame, rows[1], gpu, gpu_map, Some(&state.gpu_history));
     draw_llm_and_system(frame, rows[2], system, llm, state, gpu_map);
 
     if show_history {
@@ -616,8 +616,8 @@ fn server_chip_state(server: &ServerSummary) -> (&'static str, String, ratatui::
     }
 }
 
-/// Splits a `[key] action` hint string into spans: keys bright and bold,
-/// brackets in the border color and the action text muted. The text (and so
+/// Splits a `[key] action` hint string into spans: each key as a bold chip
+/// and the action text muted. The text (and so
 /// its width) is unchanged.
 fn key_hint_line(text: &str) -> Line<'static> {
     let mut spans = Vec::new();
@@ -632,12 +632,14 @@ fn key_hint_line(text: &str) -> Line<'static> {
                 Style::default().fg(MUTED),
             ));
         }
-        spans.push(Span::styled("[", Style::default().fg(BORDER)));
+        // The brackets become a key chip of the same width.
         spans.push(Span::styled(
-            rest[open + 1..close].to_string(),
-            Style::default().fg(WHITE).add_modifier(Modifier::BOLD),
+            format!(" {} ", &rest[open + 1..close]),
+            Style::default()
+                .fg(WHITE)
+                .bg(BORDER)
+                .add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled("]", Style::default().fg(BORDER)));
         rest = &rest[close + 1..];
     }
     if !rest.is_empty() {

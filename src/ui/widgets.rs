@@ -351,28 +351,29 @@ pub(super) fn unavailable_meter_line(
     Line::from(spans)
 }
 
-#[cfg(test)]
 pub(super) fn fine_bar(percent: f64, width: usize) -> (String, String) {
     if width == 0 {
         return (String::new(), String::new());
     }
 
-    // Braille gives two horizontal subcells per terminal cell.
-    // Full = ⣿, half = ⣇ (left column filled + baseline), empty = ⣀.
+    // A thin heavy line with two horizontal subcells per terminal cell:
+    // full = ━, half = ╸ (left half), empty = ━ in the track color.
     let units = ((clamp_percent(percent) / 100.0) * (width * 2) as f64).round() as usize;
     let full = (units / 2).min(width);
     let half = full < width && units % 2 == 1;
 
-    let mut filled = "⣿".repeat(full);
+    let mut filled = "━".repeat(full);
     if half {
-        filled.push('⣇');
+        filled.push('╸');
     }
 
     let used_cells = full + usize::from(half);
-    let empty = "⣀".repeat(width.saturating_sub(used_cells));
+    let empty = "━".repeat(width.saturating_sub(used_cells));
     (filled, empty)
 }
 
+/// Thin meter: the filled part in one color (the panel accent, or a warning
+/// color once the value nears its limit), the rest as a dim track.
 pub(super) fn fine_bar_spans(
     label: &str,
     percent: f64,
@@ -382,28 +383,29 @@ pub(super) fn fine_bar_spans(
     if width == 0 {
         return Vec::new();
     }
-
-    let total_units = width * 2;
-    let units = ((clamp_percent(percent) / 100.0) * total_units as f64).round() as usize;
-    let mut spans = Vec::with_capacity(width);
-
-    for cell in 0..width {
-        let start = cell * 2;
-        let filled_units = units.saturating_sub(start).min(2);
-        if filled_units == 0 {
-            spans.push(Span::styled("⣀", Style::default().fg(BAR_EMPTY)));
-            continue;
-        }
-
-        let glyph = if filled_units == 2 { "⣿" } else { "⣇" };
-        let level = ((start + filled_units) as f64 / total_units as f64 * 100.0).clamp(0.0, 100.0);
-        spans.push(Span::styled(
-            glyph,
-            Style::default().fg(bar_gradient_color(label, level, fallback)),
-        ));
+    let (filled, empty) = fine_bar(percent, width);
+    let color = solid_bar_color(label, percent, fallback);
+    let mut spans = Vec::with_capacity(2);
+    if !filled.is_empty() {
+        spans.push(Span::styled(filled, Style::default().fg(color)));
     }
-
+    if !empty.is_empty() {
+        spans.push(Span::styled(empty, Style::default().fg(BAR_EMPTY)));
+    }
     spans
+}
+
+/// Color of a solid bar: the panel accent at normal load, the warning color
+/// of the label's scale once the value passes the point where the scale
+/// leaves the accent.
+pub(super) fn solid_bar_color(label: &str, percent: f64, fallback: Color) -> Color {
+    let accent_from = match label {
+        "VRAM" => 90.0,
+        "RAM" => 70.0,
+        "PWR" | "CTX" => 65.0,
+        _ => 100.0,
+    };
+    bar_gradient_color(label, clamp_percent(percent).max(accent_from), fallback)
 }
 
 pub(super) fn bar_gradient_color(label: &str, level: f64, fallback: Color) -> Color {

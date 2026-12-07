@@ -1,7 +1,5 @@
 //! Rendered history headers must distinguish absent/stale values from zero.
-use super::super::history::{
-    draw_history_column, draw_history_rate_column, draw_llm_rate_history_column,
-};
+use super::super::history::{draw_llm_rate_history_column, draw_single_history_lane};
 use super::super::*;
 
 fn render_column(kind: u8, samples: &VecDeque<TimedSample>, observed: Option<Instant>) -> String {
@@ -10,10 +8,8 @@ fn render_column(kind: u8, samples: &VecDeque<TimedSample>, observed: Option<Ins
         .draw(|frame| {
             let area = frame.area();
             match kind {
-                0 => draw_history_column(frame, area, "GPU", samples, observed, CYAN, false, false),
-                1 => draw_history_rate_column(
-                    frame, area, "DECODE", samples, observed, CYAN, false, false,
-                ),
+                0 => draw_single_history_lane(frame, area, "GPU", samples, observed, CYAN, false),
+                1 => draw_single_history_lane(frame, area, "DECODE", samples, observed, CYAN, true),
                 _ => draw_llm_rate_history_column(
                     frame, area, "DECODE", samples, observed, CYAN, false,
                 ),
@@ -25,7 +21,7 @@ fn render_column(kind: u8, samples: &VecDeque<TimedSample>, observed: Option<Ins
         .buffer()
         .content
         .iter()
-        .take(60)
+        .take(120)
         .map(ratatui::buffer::Cell::symbol)
         .collect()
 }

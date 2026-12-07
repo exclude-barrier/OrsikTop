@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use super::gpu_panel::temperature_color;
+use super::widgets::fine_bar;
 use super::widgets::panel_block;
 use super::widgets::{
     bytes_to_gib, clamp_percent, compact_cpu_model, display_width, interpolate_stops, label_span,
@@ -38,7 +39,8 @@ pub(super) fn system_panel_height(system: &SystemStats) -> u16 {
             .max(1);
         return (rows as u16 + 10).max(13);
     }
-    13
+    // Fixed rows (3 meters, load line, spacer, CORES label) plus six core rows.
+    14
 }
 
 /// Whether the SYSTEM panel renders the full view (fixed telemetry rows + the
@@ -163,30 +165,60 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
         .max_by(|(_, a), (_, b)| a.total_cmp(b))
         .map(|(index, _)| index);
 
+    // Mockup A: three thin meters with their values to the right, one line of
+    // load / power / temperature, then the per-core list.
+    let meter_width = inner.width.saturating_sub(6 + 9 + 17).max(8) as usize;
+    let swap_pct = if system.swap_total_bytes > 0 {
+        Some(percent(
+            system.swap_used_bytes as f64,
+            system.swap_total_bytes as f64,
+        ))
+    } else {
+        None
+    };
+    let swap_text = format!(
+        "{:.1} / {:.1} GiB",
+        bytes_to_gib(system.swap_used_bytes),
+        bytes_to_gib(system.swap_total_bytes)
+    );
     let mut lines = vec![
         meter_line(
             "CPU",
             system.cpu_usage,
-            bar_width,
+            meter_width,
             SYS_ACCENT,
             format!("{:>4.1}%", clamp_percent(system.cpu_usage)),
-            vec![],
+            vec![value_span(&frequency, MUTED)],
         ),
-        Line::from(vec![
-            label_span("      "),
-            value_span(&frequency, WHITE),
-            label_span("   "),
-            value_span(&temperature, temperature_tint),
-            label_span("   IOW "),
-            value_span(
-                &io_wait,
-                if system.io_wait_pct.unwrap_or(0.0) >= 10.0 {
-                    YELLOW
-                } else {
-                    MUTED
-                },
+        match ram_pct {
+            Some(pct) => meter_line(
+                "RAM",
+                pct,
+                meter_width,
+                SYS_ACCENT,
+                format!("{:>4.1}%", pct),
+                vec![value_span(&ram_pair_text, WHITE)],
             ),
-        ]),
+            None => unavailable_meter_line("RAM", meter_width, vec![]),
+        },
+        match swap_pct {
+            Some(pct) => meter_line(
+                "SWAP",
+                pct,
+                meter_width,
+                SYS_ACCENT,
+                format!("{:>4.1}%", pct),
+                vec![value_span(
+                    &swap_text,
+                    if system.swap_used_bytes > 0 {
+                        YELLOW
+                    } else {
+                        MUTED
+                    },
+                )],
+            ),
+            None => unavailable_meter_line("SWAP", meter_width, vec![]),
+        },
         Line::from(vec![
             label_span(" LOAD "),
             value_span(
@@ -197,9 +229,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
                     MUTED
                 },
             ),
-        ]),
-        Line::from(vec![
-            label_span(" POWER "),
+            label_span("  POWER "),
             value_span(
                 &power,
                 if system.cpu_power_w.is_some() {
@@ -208,9 +238,22 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
                     MUTED
                 },
             ),
+            label_span("  "),
+            value_span(&temperature, temperature_tint),
+            label_span("  IOW "),
+            value_span(
+                &io_wait,
+                if system.io_wait_pct.unwrap_or(0.0) >= 10.0 {
+                    YELLOW
+                } else {
+                    MUTED
+                },
+            ),
         ]),
+        Line::from(""),
     ];
 
+    let core_rows = (inner.height as usize).saturating_sub(lines.len() + 1);
     if system.cpu_topology.is_hybrid() && !system.cpu_topology.physical_core_groups.is_empty() {
         lines.extend(physical_core_minibar_rows(
             &system.per_cpu_usage,
@@ -218,6 +261,14 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             &system.cpu_topology.physical_core_groups,
             inner.width,
         ));
+    } else if let Some(grid) = core_bar_grid_rows(
+        &system.per_cpu_usage,
+        &system.cpu_topology.online,
+        inner.width,
+        core_rows,
+    ) {
+        lines.push(Line::from(label_span(" CORES")));
+        lines.extend(grid);
     } else {
         lines.extend(core_heatmap_rows(
             &system.per_cpu_usage,
@@ -226,32 +277,9 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             inner.width,
             busiest,
             system.cpu_topology.is_hybrid(),
-            4,
+            core_rows + 1,
         ));
     }
-
-    lines.extend([
-        ram_meter,
-        Line::from(vec![
-            label_span("      "),
-            value_span(&ram_pair_text, WHITE),
-        ]),
-        Line::from(vec![
-            label_span(" SWAP "),
-            value_span(
-                &format!(
-                    "{:.1} / {:.1} GiB",
-                    bytes_to_gib(system.swap_used_bytes),
-                    bytes_to_gib(system.swap_total_bytes)
-                ),
-                if system.swap_used_bytes > 0 {
-                    YELLOW
-                } else {
-                    MUTED
-                },
-            ),
-        ]),
-    ]);
 
     lines.truncate(inner.height as usize);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -427,14 +455,77 @@ pub(super) fn mini_core_bar_spans(percent: f64, width: usize, color: Color) -> V
     let mut spans = Vec::with_capacity(width);
     for cell in 0..width {
         if cell < full {
-            spans.push(Span::styled("⣿", Style::default().fg(color)));
+            spans.push(Span::styled("━", Style::default().fg(color)));
         } else if cell == full && half {
-            spans.push(Span::styled("⣇", Style::default().fg(color)));
+            spans.push(Span::styled("╸", Style::default().fg(color)));
         } else {
-            spans.push(Span::styled("⣀", Style::default().fg(BAR_EMPTY)));
+            spans.push(Span::styled("━", Style::default().fg(BAR_EMPTY)));
         }
     }
     spans
+}
+
+/// Per-core list as in mockup A: `NN ━━━━━━ NN` cells, filled column by
+/// column. Returns `None` when the cores do not fit in `max_rows`; the caller
+/// then falls back to the denser heatmap.
+pub(super) fn core_bar_grid_rows(
+    usages: &[f64],
+    online: &[bool],
+    width: u16,
+    max_rows: usize,
+) -> Option<Vec<Line<'static>>> {
+    if usages.is_empty() || max_rows == 0 {
+        return None;
+    }
+    let digits = usages.len().saturating_sub(1).to_string().len().max(2);
+    let available = width.saturating_sub(1) as usize;
+    for bar in [6usize, 4, 3] {
+        // " NN ━━━━━━ NNN" plus one separating space.
+        let cell = digits + 1 + bar + 4 + 1;
+        let cols = (available / cell).max(1);
+        let rows = usages.len().div_ceil(cols);
+        if rows > max_rows {
+            continue;
+        }
+        let lines = (0..rows)
+            .map(|row| {
+                let mut spans = vec![Span::raw(" ")];
+                for col in 0..cols {
+                    let index = col * rows + row;
+                    let Some(&usage) = usages.get(index) else {
+                        break;
+                    };
+                    let is_online = online.get(index).copied().unwrap_or(true);
+                    let color = if is_online {
+                        physical_core_color(usage, SYS_ACCENT)
+                    } else {
+                        MUTED
+                    };
+                    spans.push(Span::styled(
+                        format!("{index:0digits$} "),
+                        Style::default().fg(MUTED),
+                    ));
+                    if is_online {
+                        let (filled, empty) = fine_bar(usage, bar);
+                        spans.push(Span::styled(filled, Style::default().fg(color)));
+                        spans.push(Span::styled(empty, Style::default().fg(BAR_EMPTY)));
+                        spans.push(Span::styled(
+                            format!(" {:>3.0} ", clamp_percent(usage)),
+                            Style::default().fg(WHITE),
+                        ));
+                    } else {
+                        spans.push(Span::styled(
+                            format!("{:<width$}", "off", width = bar + 5),
+                            Style::default().fg(MUTED),
+                        ));
+                    }
+                }
+                Line::from(spans)
+            })
+            .collect();
+        return Some(lines);
+    }
+    None
 }
 
 pub(super) fn core_heatmap_rows(

@@ -554,22 +554,15 @@ fn history_resampling_holds_the_latest_value_between_samples() {
 }
 
 #[test]
-fn braille_masks_map_to_expected_cells() {
-    assert_eq!(braille_char(0), ' ');
-    assert_eq!(braille_char(0xc0), '⣀');
-    assert_eq!(braille_char(0xff), '⣿');
-}
-
-#[test]
 fn fine_bar_has_subcell_resolution() {
-    assert_eq!(fine_bar(0.0, 4), ("".to_string(), "⣀⣀⣀⣀".to_string()));
+    assert_eq!(fine_bar(0.0, 4), ("".to_string(), "━━━━".to_string()));
     assert_eq!(
         fine_bar(10.0, 10),
-        ("⣿".to_string(), "⣀⣀⣀⣀⣀⣀⣀⣀⣀".to_string())
+        ("━".to_string(), "━━━━━━━━━".to_string())
     );
-    assert_eq!(fine_bar(25.0, 2), ("⣇".to_string(), "⣀".to_string()));
-    assert_eq!(fine_bar(50.0, 2), ("⣿".to_string(), "⣀".to_string()));
-    assert_eq!(fine_bar(100.0, 2), ("⣿⣿".to_string(), "".to_string()));
+    assert_eq!(fine_bar(25.0, 2), ("╸".to_string(), "━".to_string()));
+    assert_eq!(fine_bar(50.0, 2), ("━".to_string(), "━".to_string()));
+    assert_eq!(fine_bar(100.0, 2), ("━━".to_string(), "".to_string()));
 }
 
 #[test]
@@ -718,11 +711,11 @@ fn small_hybrid_box_keeps_the_full_view_with_the_minibar() {
         "8P+8E inner height 16 must stay the full view"
     );
 
-    // Homogeneous boxes (panel 13 → inner 11) render the full view with
-    // the per-core heatmap too.
+    // Homogeneous boxes (panel 14 → inner 12) render the full view with
+    // the per-core list too.
     let homo = SystemStats::default();
-    assert_eq!(system_panel_height(&homo), 13);
-    assert!(system_full_view(35, 13 - 2));
+    assert_eq!(system_panel_height(&homo), 14);
+    assert!(system_full_view(35, 14 - 2));
 
     // Below the full-view floors the compact fallback wins: the minibar
     // needs the 35-column floor, and 8 rows cannot hold the fixed rows
@@ -782,14 +775,10 @@ fn system_panel_renders_ram_unavailable_when_total_is_zero() {
         !ram_row.contains("0.0%"),
         "RAM meter must not fabricate a 0.0 % value, got: {ram_row:?}"
     );
-    // The used/total GiB pair row directly below the meter is
-    // unavailable as well.
-    let pair_row = rows
-        .get(ram_index + 1)
-        .expect("used/total GiB pair row must render");
-    assert_eq!(
-        pair_row, "—",
-        "used/total GiB pair must be unavailable, got: {pair_row:?}"
+    // The used/total GiB pair shares the meter row and is not fabricated.
+    assert!(
+        !ram_row.contains("GiB"),
+        "used/total GiB pair must be unavailable, got: {ram_row:?}"
     );
 
     // Compact fallback (below the full-view height floor) shares the
@@ -1055,7 +1044,7 @@ fn gpu_panel_title_shows_the_llm_chip_when_mapped() {
     let backend = ratatui::backend::TestBackend::new(area.width, area.height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| draw_gpu(frame, area, &gpu, &GpuMapping::Single(mapped)))
+        .draw(|frame| draw_gpu(frame, area, &gpu, &GpuMapping::Single(mapped), None))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -1072,7 +1061,7 @@ fn gpu_panel_title_shows_the_llm_chip_when_mapped() {
     let backend = ratatui::backend::TestBackend::new(area.width, area.height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| draw_gpu(frame, area, &gpu, &GpuMapping::None))
+        .draw(|frame| draw_gpu(frame, area, &gpu, &GpuMapping::None, None))
         .unwrap();
     let text: String = terminal
         .backend()
@@ -1294,7 +1283,7 @@ fn render_gpu_panel(gpu: &GpuStats, width: u16, height: u16) -> String {
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| draw_gpu(frame, area, gpu, &GpuMapping::None))
+        .draw(|frame| draw_gpu(frame, area, gpu, &GpuMapping::None, None))
         .unwrap();
     terminal
         .backend()

@@ -7,6 +7,8 @@ All notable changes to OrsikTop will be documented here.
 ### Changed
 
 - Restyle the dashboard: neutral dark background, rounded panel frames, one accent color per panel (GPU violet, LLM cyan, system amber, processes slate) and green/yellow/red reserved for states.
+- Replace braille meters with thin line bars; history becomes stacked full-width lanes with filled area graphs; the GPU panel gets a utilization trend; the LLM panel opens with a KPI row and carries the model name in its title; the system panel lists every core with a small bar.
+- Show a server strip in the header when more than one server is monitored.
 - `q` now quits and `Esc` opens settings; `Esc` still closes any open dialog first.
 
 ## [0.5.0] - 2026-12-07
