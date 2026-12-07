@@ -305,12 +305,14 @@ fn derives_live_throughput_from_matching_slot_task() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(42),
+        processing: Some(true),
         prompt_processed: Some(1000),
         decoded: Some(100),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(42),
+        processing: Some(true),
         prompt_processed: Some(1250),
         decoded: Some(130),
     }];
@@ -325,12 +327,14 @@ fn new_slot_task_does_not_create_false_live_spike() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(42),
+        processing: Some(true),
         prompt_processed: Some(1000),
         decoded: Some(500),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(43),
+        processing: Some(true),
         prompt_processed: Some(100),
         decoded: Some(5),
     }];
@@ -800,12 +804,14 @@ fn slot_delta_tps_sums_active_slots_into_server_aggregate() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1000),
             decoded: Some(100),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(2000),
             decoded: Some(200),
         },
@@ -814,12 +820,14 @@ fn slot_delta_tps_sums_active_slots_into_server_aggregate() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1100),
             decoded: Some(150),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(2200),
             decoded: Some(300),
         },
@@ -837,6 +845,7 @@ fn slot_delta_tps_abstains_when_no_slot_reports_counters() {
     let slot = || SlotCounter {
         slot_id: Some(0),
         task_id: None,
+        processing: Some(true),
         prompt_processed: None,
         decoded: None,
     };
@@ -848,20 +857,21 @@ fn slot_delta_tps_abstains_when_no_slot_reports_counters() {
 }
 
 #[test]
-fn slot_delta_tps_uses_the_slots_that_do_report_counters() {
-    // One slot reports both dimensions, another omits them on both sides:
-    // the reporting slot's delta is used and the silent slot does not
-    // invalidate the dimension.
+fn slot_delta_tps_does_not_report_partial_active_slot_totals() {
+    // A second active slot omits both counters in both samples. Its work
+    // would be missing from the first slot's deltas.
     let previous = vec![
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(100),
             decoded: Some(10),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: None,
             decoded: None,
         },
@@ -870,19 +880,19 @@ fn slot_delta_tps_uses_the_slots_that_do_report_counters() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(160),
             decoded: Some(30),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: None,
             decoded: None,
         },
     ];
-    let (prompt_tps, generation_tps) = slot_delta_tps(&previous, &current, 2.0);
-    assert_eq!(prompt_tps, Some(30.0));
-    assert_eq!(generation_tps, Some(10.0));
+    assert_eq!(slot_delta_tps(&previous, &current, 2.0), (None, None));
 }
 
 #[test]
@@ -891,12 +901,14 @@ fn slot_delta_tps_ignores_disappeared_slot_and_restarted_task() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1000),
             decoded: Some(500),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(2000),
             decoded: Some(300),
         },
@@ -906,6 +918,7 @@ fn slot_delta_tps_ignores_disappeared_slot_and_restarted_task() {
     let current = vec![SlotCounter {
         slot_id: Some(1),
         task_id: Some(3),
+        processing: Some(true),
         prompt_processed: Some(50),
         decoded: Some(5),
     }];
@@ -922,12 +935,14 @@ fn slot_delta_tps_abstains_when_a_slot_disappears_without_a_task_change() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(7),
+            processing: Some(true),
             prompt_processed: Some(1000),
             decoded: Some(500),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(8),
+            processing: Some(true),
             prompt_processed: Some(2000),
             decoded: Some(300),
         },
@@ -935,6 +950,7 @@ fn slot_delta_tps_abstains_when_a_slot_disappears_without_a_task_change() {
     let current = vec![SlotCounter {
         slot_id: Some(1),
         task_id: Some(8),
+        processing: Some(true),
         prompt_processed: Some(2100),
         decoded: Some(400),
     }];
@@ -954,12 +970,14 @@ fn slot_delta_tps_abstains_when_a_previous_slot_has_no_id() {
         SlotCounter {
             slot_id: Some(0),
             task_id: None,
+            processing: Some(true),
             prompt_processed: Some(1000),
             decoded: Some(500),
         },
         SlotCounter {
             slot_id: None,
             task_id: None,
+            processing: Some(true),
             prompt_processed: Some(2000),
             decoded: Some(300),
         },
@@ -967,6 +985,7 @@ fn slot_delta_tps_abstains_when_a_previous_slot_has_no_id() {
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: None,
+        processing: Some(true),
         prompt_processed: Some(1100),
         decoded: Some(550),
     }];
@@ -979,12 +998,14 @@ fn slot_delta_tps_counter_decrease_is_unavailable() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(1000),
         decoded: Some(900),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(900),
         decoded: Some(100),
     }];
@@ -1001,12 +1022,14 @@ fn missing_prompt_counter_invalidates_only_prompt() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(100),
         decoded: Some(20),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: None,
         decoded: Some(25),
     }];
@@ -1018,12 +1041,14 @@ fn missing_decoded_counter_invalidates_only_decode() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(100),
         decoded: Some(20),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(150),
         decoded: None,
     }];
@@ -1037,12 +1062,14 @@ fn reappearing_prompt_counter_does_not_spike() {
     let b = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: None,
         decoded: Some(25),
     }];
     let c = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(150),
         decoded: Some(30),
     }];
@@ -1055,12 +1082,14 @@ fn explicit_zero_slot_counter_is_a_real_zero() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(0),
         decoded: Some(0),
     }];
     let current = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(0),
         decoded: Some(0),
     }];
@@ -1078,12 +1107,14 @@ fn idle_slot_missing_counter_does_not_invalidate_the_dimension() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(100),
             decoded: Some(20),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: None,
+            processing: Some(false),
             prompt_processed: None,
             decoded: None,
         },
@@ -1092,12 +1123,14 @@ fn idle_slot_missing_counter_does_not_invalidate_the_dimension() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(150),
             decoded: Some(25),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: None,
+            processing: Some(false),
             prompt_processed: None,
             decoded: None,
         },
@@ -1217,12 +1250,14 @@ fn stable_slot_ids_keep_correct_deltas_when_reordered() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1000),
             decoded: Some(100),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(2000),
             decoded: Some(200),
         },
@@ -1232,12 +1267,14 @@ fn stable_slot_ids_keep_correct_deltas_when_reordered() {
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(2200),
             decoded: Some(300),
         },
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1100),
             decoded: Some(150),
         },
@@ -1253,6 +1290,7 @@ fn duplicate_slot_ids_abstain() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(1000),
         decoded: Some(100),
     }];
@@ -1260,12 +1298,14 @@ fn duplicate_slot_ids_abstain() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1100),
             decoded: Some(150),
         },
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1200),
             decoded: Some(160),
         },
@@ -1280,6 +1320,7 @@ fn new_slot_among_known_ones_abstains() {
     let previous = vec![SlotCounter {
         slot_id: Some(0),
         task_id: Some(1),
+        processing: Some(true),
         prompt_processed: Some(1000),
         decoded: Some(100),
     }];
@@ -1287,12 +1328,14 @@ fn new_slot_among_known_ones_abstains() {
         SlotCounter {
             slot_id: Some(0),
             task_id: Some(1),
+            processing: Some(true),
             prompt_processed: Some(1100),
             decoded: Some(150),
         },
         SlotCounter {
             slot_id: Some(1),
             task_id: Some(2),
+            processing: Some(true),
             prompt_processed: Some(5),
             decoded: Some(1),
         },
@@ -1392,4 +1435,73 @@ fn strata_metrics_fixture_tolerates_unknown_and_reordered_fields() {
         .samples
         .iter()
         .any(|sample| sample.name.contains("future") || sample.name.contains("new_metric")));
+}
+
+#[test]
+fn partial_slot_activity_cannot_prove_idle_or_complete_request_totals() {
+    use crate::domain::ActivityPhase;
+
+    let mut stats = LlmStats::default();
+    let mut payload = json!([{"id": 0, "is_processing": false}, {"id": 1}]);
+    apply_slots_json(&mut stats, &payload).unwrap();
+    assert_eq!(stats.unknown_slots, 1);
+    assert_eq!(classify_phase(&stats), ActivityPhase::Unknown);
+
+    payload[0]["is_processing"] = json!(true);
+    payload[0]["n_prompt_tokens_processed"] = json!(10);
+    apply_slots_json(&mut stats, &payload).unwrap();
+    assert_eq!(classify_phase(&stats), ActivityPhase::Processing);
+    assert_eq!(stats.request_prompt_tokens, None);
+
+    payload[0]["is_processing"] = json!(false);
+    payload[1]["is_processing"] = json!(false);
+    apply_slots_json(&mut stats, &payload).unwrap();
+    assert_eq!(classify_phase(&stats), ActivityPhase::Idle);
+}
+
+#[test]
+fn missing_slot_counters_require_idle_evidence_in_both_samples() {
+    let parse = |prompt, state| {
+        apply_slots_json(
+            &mut LlmStats::default(),
+            &json!([
+                {"id": 0, "is_processing": true, "n_prompt_tokens_processed": prompt, "next_token": {"n_decoded": 10}},
+                {"id": 1, "is_processing": state, "next_token": {"n_decoded": 20}}
+            ]),
+        )
+        .unwrap()
+    };
+    let idle = json!(false);
+    let previous = parse(10, idle.clone());
+    let current = parse(30, idle.clone());
+    assert_eq!(
+        slot_delta_tps(&previous, &current, 1.0),
+        (Some(20.0), Some(0.0))
+    );
+    for state in [json!(true), serde_json::Value::Null] {
+        let active = parse(10, state);
+        let rates = slot_delta_tps(&active, &current, 1.0);
+        assert_eq!(rates, (None, Some(0.0)));
+        assert_eq!(
+            choose_live_throughput(rates, (Some(70.0), Some(50.0))),
+            (Some(70.0), Some(0.0))
+        );
+    }
+}
+
+#[test]
+fn prometheus_keeps_quoted_labels_with_whitespace_and_escaped_delimiters() {
+    let metrics = parse_prometheus(
+        r#"counter_total{model="foo \"bar\"} baz", reason="a b"} 7 1720000000000
+counter_total{model="not closed} 8
+plain_counter { } 4"#,
+    );
+    assert_eq!(metrics.len(), 2);
+    assert_eq!(metrics[0].name, "counter_total");
+    assert_eq!(
+        metrics[0].labels.as_deref(),
+        Some(r#"model="foo \"bar\"} baz", reason="a b""#)
+    );
+    assert_eq!(metrics[0].value, 7.0);
+    assert_eq!(pick_metric_opt(&metrics, &["plain_counter"]), Some(4.0));
 }

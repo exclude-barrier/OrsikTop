@@ -309,11 +309,11 @@ pub(super) fn draw_server_selector(
             || "— tok/s".to_string(),
             |value| format!("{value:.1} tok/s"),
         );
-        // A missing `/slots` endpoint means the busy count is unknown: render
-        // `—/—` (or `—/N` when `/props` still knows the total) rather than a
-        // fabricated `0/0`. A real empty `/slots` array stays `0/0`, and a
-        // valid array shows its actual busy/total.
-        let slots = if server.slots_available {
+        // Keep the slot total visible when an activity state is missing;
+        // /props can also supply the total during a /slots outage.
+        let slots = if server.slots_available && server.unknown_slots > 0 {
+            format!("—/{}", server.slot_count)
+        } else if server.slots_available {
             format!("{}/{}", server.busy_slots, server.slot_count)
         } else if server.props_slot_count > 0 {
             format!("—/{}", server.props_slot_count)

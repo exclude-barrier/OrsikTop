@@ -89,6 +89,8 @@ pub struct LlmStats {
     pub slot_count: u64,
     pub props_slot_count: u64,
     pub busy_slots: u64,
+    /// Number of slots whose response did not specify a processing state.
+    pub unknown_slots: u64,
     /// Context occupancy of every slot that reports its own `/slots` `id`,
     /// from the very same /slots response that supplies the selected CTX
     /// pair. Ordered by slot ID (never array position); slots without an
@@ -139,7 +141,7 @@ pub struct LlmStats {
 /// Classify a server's activity phase from its own telemetry using the shared
 /// heuristic: a server-reported Strata phase is authoritative, otherwise the
 /// live rates and slot activity decide. `Idle` requires positive evidence of
-/// no activity — a valid `/slots` array (whose busy count is then real), an
+/// no activity — a `/slots` array with known states, an
 /// `active requests` gauge reporting `0`, or Strata's `live.state = idle`.
 /// Without any of these the phase is `Unknown`, never a guessed `Idle`. This
 /// never inspects connection state — callers that need to distinguish
@@ -160,7 +162,7 @@ pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
     } else if llm.deferred_requests.is_some_and(|value| value > 0.0) {
         crate::domain::ActivityPhase::Queued
     } else if strata_phase == Some(crate::strata::StrataPhase::Idle)
-        || llm.slots_available
+        || (llm.slots_available && llm.unknown_slots == 0)
         || llm.active_requests == Some(0.0)
     {
         crate::domain::ActivityPhase::Idle
@@ -234,6 +236,7 @@ pub(crate) struct SlotCounter {
     /// provide one. Deliberately not the array position: order is not identity.
     slot_id: Option<u64>,
     task_id: Option<i64>,
+    processing: Option<bool>,
     /// Cumulative prompt/decode counters for this slot. `None` when the slot
     /// did not expose that counter in this sample, so a temporary absence is
     /// never stored as a `0` baseline (which would fabricate a catch-up spike
@@ -303,7 +306,7 @@ pub struct LlamaMonitor {
 /// status, or the transport/body error that made the endpoint unreachable or
 /// unreadable.
 enum MetricsOutcome {
-    Ok(String),
+    Ok(String, Instant),
     Http(StatusCode),
     Body(String),
     Unreachable(String),

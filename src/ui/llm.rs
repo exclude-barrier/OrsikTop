@@ -134,7 +134,9 @@ pub(super) fn draw_llm(
     } else {
         unavailable_meter_line("CTX", context_bar, context_suffix)
     };
-    let slots = if llm.slots_available {
+    let slots = if llm.slots_available && llm.unknown_slots > 0 {
+        format!("—/{}", llm.slot_count)
+    } else if llm.slots_available {
         format!("{}/{}", llm.busy_slots, llm.slot_count)
     } else if llm.props_slot_count > 0 {
         format!("—/{}", llm.props_slot_count)
@@ -542,7 +544,9 @@ pub(super) fn draw_llm_metrics_unavailable(
     } else {
         unavailable_meter_line("CTX", context_bar, context_suffix)
     };
-    let slots = if llm.slots_available {
+    let slots = if llm.slots_available && llm.unknown_slots > 0 {
+        format!("—/{}", llm.slot_count)
+    } else if llm.slots_available {
         format!("{}/{}", llm.busy_slots, llm.slot_count)
     } else if llm.props_slot_count > 0 {
         format!("—/{}", llm.props_slot_count)

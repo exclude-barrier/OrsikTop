@@ -4,6 +4,18 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Measure live LLM throughput using the receive time of each metrics or slots response.
+- Preserve unknown slot activity and fall back to server counters when slot throughput is incomplete.
+- Parse quoted Prometheus labels with spaces and escaped delimiters.
+- Resolve Strata metric aliases within their canonical top-level group.
+
+### Security
+
+- Update the locked versions of `serde_json`, `url`, `rustix` and `quinn-udp`.
+- Replace the yanked `pin-project-lite` version.
+
 ## [0.4.5] - 2026-11-09
 
 ### Added

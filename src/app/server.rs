@@ -80,6 +80,7 @@ pub(crate) fn build_server_summaries(
                 slots_available: stats.is_some_and(|stats| stats.slots_available),
                 slot_count: stats.map_or(0, |stats| stats.slot_count),
                 busy_slots: stats.map_or(0, |stats| stats.busy_slots),
+                unknown_slots: stats.map_or(0, |stats| stats.unknown_slots),
                 props_slot_count: stats.map_or(0, |stats| stats.props_slot_count),
                 context_used: stats.and_then(|stats| stats.context_used),
                 context_size: stats.map_or(0, |stats| stats.context_size),

@@ -42,6 +42,7 @@ pub(super) fn apply_slots_json(
     let mut fallback_busy: Option<(u64, Option<u64>)> = None;
     let mut fallback_any: Option<(u64, Option<u64>)> = None;
     let mut busy = 0u64;
+    let mut unknown = 0u64;
     let mut request_prompt_tokens: Option<u64> = None;
     let mut request_generated_tokens: Option<u64> = None;
     // A busy slot that lacks a counter makes that total incomplete, not a
@@ -58,10 +59,11 @@ pub(super) fn apply_slots_json(
         // kept as None rather than guessed.
         let slot_id = slot.get("id").and_then(Value::as_u64);
 
-        let is_processing = slot
-            .get("is_processing")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let processing = slot.get("is_processing").and_then(Value::as_bool);
+        let is_processing = processing == Some(true);
+        if processing.is_none() {
+            unknown += 1;
+        }
         if is_processing {
             busy += 1;
         }
@@ -137,6 +139,7 @@ pub(super) fn apply_slots_json(
             // id has no trustworthy identity (see `slot_delta_tps`).
             slot_id,
             task_id: slot.get("id_task").and_then(Value::as_i64),
+            processing,
             // Preserve absence per dimension rather than defaulting to 0.
             prompt_processed,
             decoded,
@@ -154,12 +157,13 @@ pub(super) fn apply_slots_json(
     overview.sort_by_key(|slot| slot.id);
 
     stats.busy_slots = busy;
+    stats.unknown_slots = unknown;
     // A complete sum only when every busy slot reported the counter; otherwise
     // the total is unknown (None), never a silent partial sum.
-    stats.request_prompt_tokens = request_prompt_complete
+    stats.request_prompt_tokens = (request_prompt_complete && unknown == 0)
         .then_some(request_prompt_tokens)
         .flatten();
-    stats.request_generated_tokens = request_generated_complete
+    stats.request_generated_tokens = (request_generated_complete && unknown == 0)
         .then_some(request_generated_tokens)
         .flatten();
     let (context_used, context_size, context_slot_id) = match best_busy.or(best_any) {
@@ -244,13 +248,11 @@ pub(super) fn slot_delta_tps(
             return unavailable;
         }
 
-        // A dimension is usable when both samples reported it and it did not
-        // decrease (reset). A counter missing on exactly one side is a real gap
-        // while the slot is active, so that dimension becomes unavailable (no
-        // catch-up spike); a counter missing on BOTH sides carries no
-        // information and contributes nothing (e.g. an idle slot that omits the
-        // field), so it must not invalidate the dimension. The two dimensions
-        // are independent.
+        // A missing counter on both sides is safe to skip only for a slot
+        // explicitly idle in both samples. An active or unknown slot could
+        // contribute unmeasured work to this dimension.
+        let idle =
+            current_slot.processing == Some(false) && previous_slot.processing == Some(false);
         match (
             current_slot.prompt_processed,
             previous_slot.prompt_processed,
@@ -259,7 +261,7 @@ pub(super) fn slot_delta_tps(
                 prompt_delta = prompt_delta.saturating_add(now - before);
                 prompt_reported = true;
             }
-            (None, None) => {}
+            (None, None) if idle => {}
             _ => prompt_known = false,
         }
         match (current_slot.decoded, previous_slot.decoded) {
@@ -267,7 +269,7 @@ pub(super) fn slot_delta_tps(
                 decoded_delta = decoded_delta.saturating_add(now - before);
                 decoded_reported = true;
             }
-            (None, None) => {}
+            (None, None) if idle => {}
             _ => decoded_known = false,
         }
     }

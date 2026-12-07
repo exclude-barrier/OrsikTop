@@ -546,14 +546,14 @@ fn metric_counter_absence_does_not_poison_the_baseline() {
         prompt_total: Some(1000.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Partial payload: the prompt counter is absent this sample.
     let mut stats = LlmStats {
         prompt_total: None,
         ..Default::default()
     };
-    let live = monitor.update_metric_counters(&mut stats);
+    let live = monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(live.0, None, "absent counter -> unavailable rate");
 
     // It reappears: the absent sample must not be stored as a `0` baseline,
@@ -563,7 +563,7 @@ fn metric_counter_absence_does_not_poison_the_baseline() {
         prompt_total: Some(1100.0),
         ..Default::default()
     };
-    let live = monitor.update_metric_counters(&mut stats);
+    let live = monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(live.0, None, "reappearance must re-baseline, never spike");
 }
 
@@ -602,7 +602,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(140.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Second sample: 100 new draft tokens, 60 accepted -> 60%.
     let mut stats = LlmStats {
@@ -610,7 +610,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(200.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(60.0));
 
     // Third sample with no new draft tokens: the last value is held for
@@ -620,7 +620,7 @@ fn spec_acceptance_computes_from_deltas_and_holds_after_quiet() {
         spec_accepted_tokens: Some(200.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(60.0));
 }
 
@@ -633,13 +633,13 @@ fn spec_acceptance_expires_after_the_hold_window() {
         spec_accepted_tokens: Some(50.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     let mut stats = LlmStats {
         spec_draft_tokens: Some(200.0),
         spec_accepted_tokens: Some(100.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(50.0));
 
     let mut stats = LlmStats {
@@ -649,7 +649,7 @@ fn spec_acceptance_expires_after_the_hold_window() {
     };
     let expired = Instant::now() - (SPEC_ACCEPTANCE_HOLD + Duration::from_secs(1));
     monitor.last_spec_acceptance_at = Some(expired);
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, None);
 }
 
@@ -662,7 +662,7 @@ fn spec_acceptance_clamps_to_hundred_percent() {
         spec_accepted_tokens: Some(100.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Accepted delta larger than the draft delta must clamp, not exceed.
     let mut stats = LlmStats {
@@ -670,7 +670,7 @@ fn spec_acceptance_clamps_to_hundred_percent() {
         spec_accepted_tokens: Some(250.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, Some(100.0));
 }
 
@@ -683,7 +683,7 @@ fn spec_counter_reset_does_not_create_fake_acceptance() {
         spec_accepted_tokens: Some(900.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
 
     // Server restart: counters reset below the previous values. No draft
     // progress and no fresh hold -> no acceptance value, no NaN.
@@ -692,7 +692,7 @@ fn spec_counter_reset_does_not_create_fake_acceptance() {
         spec_accepted_tokens: Some(5.0),
         ..Default::default()
     };
-    monitor.update_metric_counters(&mut stats);
+    monitor.update_metric_counters(&mut stats, Instant::now());
     assert_eq!(stats.spec_acceptance_pct, None);
 }
 
@@ -1149,4 +1149,53 @@ fn a_loopback_endpoint_reaches_the_server_despite_the_ambient_proxy() {
         stats.connected,
         "a loopback endpoint must reach the local server despite the proxy env var"
     );
+}
+
+#[test]
+fn rate_baselines_record_each_http_response_before_slow_props() {
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut monitor = LlamaMonitor::new(&base).unwrap();
+
+    thread::scope(|scope| {
+        let props_sent = scope.spawn(|| {
+            let mut streams = std::collections::HashMap::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let path = read_request_path(&mut stream).unwrap();
+                streams.insert(path, stream);
+            }
+            write_response(
+                &mut streams.remove("/metrics").unwrap(),
+                200,
+                "text/plain",
+                "llamacpp:prompt_tokens_total 50\n",
+            );
+            thread::sleep(Duration::from_millis(100));
+            write_response(
+                &mut streams.remove("/slots").unwrap(),
+                200,
+                "application/json",
+                "[]",
+            );
+            thread::sleep(Duration::from_millis(300));
+            let sent = Instant::now();
+            write_response(
+                &mut streams.remove("/props").unwrap(),
+                200,
+                "application/json",
+                "{}",
+            );
+            sent
+        });
+
+        let sample = monitor.sample();
+        assert!(sample.metrics_available && sample.slots_available);
+        let props_sent = props_sent.join().unwrap();
+        let metrics_at = monitor.previous_metrics.at.unwrap();
+        let slots_at = monitor.previous_slots.at.unwrap();
+        assert!(metrics_at < slots_at && slots_at < props_sent);
+    });
 }

@@ -917,13 +917,12 @@ pub struct ServerSummary {
     pub sample_interval_ms: Option<f64>,
     /// Backend inferred from already-collected per-server telemetry.
     pub backend: ServerBackend,
-    /// True when the server's `/slots` endpoint answered with a valid array in
-    /// this sample. Only then are [`Self::slot_count`] and
-    /// [`Self::busy_slots`] real; otherwise the slot count is unknown and must
-    /// render as unavailable (`—`), never a fabricated `0`.
+    /// True when the server supplied a slot array and its total size.
     pub slots_available: bool,
     pub slot_count: u64,
     pub busy_slots: u64,
+    /// Slots that omit a usable processing state, making the busy count partial.
+    pub unknown_slots: u64,
     /// Total slots reported by `/props`, shown as `—/N` while `/slots` is
     /// unavailable so a known capacity is not lost. `0` means unknown.
     pub props_slot_count: u64,
