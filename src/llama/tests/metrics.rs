@@ -1533,3 +1533,66 @@ sglang:context_len_seconds_count 123
     assert_eq!(sglang.model, None);
     assert_eq!(sglang.context_capacity, None);
 }
+
+#[test]
+fn captured_sglang_0_5_1_reports_gauges_with_optional_counters_absent() {
+    let parsed = parse_metrics_body(include_str!(
+        "../../../tests/fixtures/captured_sglang_0_5_1.prom"
+    ));
+    assert_eq!(
+        classify_backend(parsed.format, &parsed.samples),
+        crate::domain::ServerBackend::Sglang
+    );
+    let sglang = parsed.sglang.unwrap();
+    assert_eq!(sglang.model.as_deref(), Some("Qwen-32B"));
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:requests_processing"]),
+        Some(1.0)
+    );
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:requests_deferred"]),
+        Some(0.0)
+    );
+    assert_eq!(sglang.decode_tps, Some(0.8371284457403783));
+    assert!(sglang.prefill_tokens.is_empty());
+    assert_eq!(sglang.context_capacity, None);
+    assert_eq!(
+        pick_metric_opt(&parsed.samples, &["llamacpp:n_tokens_max"]),
+        None
+    );
+}
+
+#[test]
+fn captured_vllm_metrics_work_with_and_without_engine_labels() {
+    for (body, model, running, waiting, generated) in [
+        (
+            include_str!("../../../tests/fixtures/captured_vllm_0_5_3_post1.prom"),
+            "meta-llama/Meta-Llama-3-70B-Instruct",
+            169.0,
+            1_876.0,
+            814_577.0,
+        ),
+        (
+            include_str!("../../../tests/fixtures/captured_vllm_0_9_2.prom"),
+            "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+            0.0,
+            0.0,
+            0.0,
+        ),
+    ] {
+        let parsed = parse_metrics_body(body);
+        assert_eq!(
+            classify_backend(parsed.format, &parsed.samples),
+            crate::domain::ServerBackend::Vllm
+        );
+        assert_eq!(parsed.vllm.unwrap().model.as_deref(), Some(model));
+        for (metric, expected) in [
+            ("llamacpp:requests_processing", Some(running)),
+            ("llamacpp:requests_deferred", Some(waiting)),
+            ("llamacpp:tokens_predicted_total", Some(generated)),
+            ("llamacpp:prompt_tokens_cached_total", None),
+        ] {
+            assert_eq!(pick_metric_opt(&parsed.samples, &[metric]), expected);
+        }
+    }
+}
