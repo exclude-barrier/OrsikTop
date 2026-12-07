@@ -20,6 +20,7 @@ mod system;
 #[cfg(test)]
 mod testutil;
 mod ui;
+mod vllm;
 
 use std::{
     env, fs, io,

@@ -1,6 +1,6 @@
 //! Maps SGLang Prometheus metrics to the monitor's shared telemetry fields.
 
-use crate::llama::MetricSample;
+use crate::llama::{metric_label, MetricSample};
 
 const PREFIX: &str = "sglang:";
 
@@ -11,32 +11,6 @@ pub(crate) struct SglangMetrics {
     pub prefill_tokens: Option<f64>,
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
-}
-
-/// Decode one Prometheus label by its exact key.
-fn label(sample: &MetricSample, key: &str) -> Option<String> {
-    let mut labels = sample.labels.as_deref()?;
-    while !labels.is_empty() {
-        let (name, value) = labels.split_once('=')?;
-        let mut chars = value.trim_start().strip_prefix('"')?.chars();
-        let mut decoded = String::new();
-        loop {
-            match chars.next()? {
-                '"' => break,
-                '\\' => match chars.next()? {
-                    'n' => decoded.push('\n'),
-                    c @ ('"' | '\\') => decoded.push(c),
-                    _ => return None,
-                },
-                c => decoded.push(c),
-            }
-        }
-        if name.trim() == key {
-            return Some(decoded);
-        }
-        labels = chars.as_str().trim_start().strip_prefix(',')?;
-    }
-    None
 }
 
 fn add(total: &mut Option<f64>, value: f64) {
@@ -58,7 +32,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         .iter()
         .filter(|sample| sample.name.starts_with(PREFIX))
     {
-        if let Some(name) = label(sample, "model_name") {
+        if let Some(name) = metric_label(sample, "model_name") {
             if !name.is_empty() {
                 models.insert(name);
             }
@@ -68,7 +42,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         }
         let name = match sample.name.as_str() {
             "sglang:num_running_reqs" | "sglang:num_queue_reqs" => {
-                if label(sample, "priority").is_some_and(|priority| !priority.is_empty()) {
+                if metric_label(sample, "priority").is_some_and(|priority| !priority.is_empty()) {
                     continue;
                 }
                 if sample.name == "sglang:num_running_reqs" {
@@ -85,7 +59,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
                 continue;
             }
             "sglang:prefill_effective_tokens_total" => {
-                if label(sample, "mode").as_deref() == Some("input") {
+                if metric_label(sample, "mode").as_deref() == Some("input") {
                     add(&mut sglang.prefill_tokens, sample.value);
                 }
                 continue;

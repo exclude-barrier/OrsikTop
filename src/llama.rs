@@ -16,7 +16,7 @@ use metrics::{
     average_over_seconds, counter_delta_opt, counter_rate, parse_metrics_body, pick_metric_opt,
 };
 use prometheus::parse_prometheus;
-pub(crate) use prometheus::MetricSample;
+pub(crate) use prometheus::{metric_label, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
 use slots::{apply_slots_json, choose_live_throughput, slot_delta_tps};
 use speculative::{
@@ -200,6 +200,7 @@ fn classify_backend(
     match format {
         Some(MetricsFormat::Strata) => ServerBackend::Strata,
         Some(MetricsFormat::Sglang) => ServerBackend::Sglang,
+        Some(MetricsFormat::Vllm) => ServerBackend::Vllm,
         Some(MetricsFormat::Prometheus)
             if metrics
                 .iter()
@@ -278,6 +279,7 @@ pub struct LlamaMonitor {
     client: Client,
     base: String,
     previous_metrics: PreviousMetricCounters,
+    previous_vllm: Option<(Instant, crate::vllm::VllmMetrics)>,
     /// SGLang only: (timestamp, cumulative new prompt tokens). Its prefill
     /// counter advances at chunk completion, so a single-sample delta is a
     /// spike or a zero; a short window reports the rate the server actually
@@ -327,6 +329,8 @@ enum MetricsFormat {
     Strata,
     /// SGLang Prometheus exposition, normalised into the canonical names.
     Sglang,
+    /// vLLM V1 Prometheus exposition.
+    Vllm,
 }
 
 /// A parsed `/metrics` body: the canonical samples plus enough metadata to
@@ -344,6 +348,7 @@ struct ParsedMetrics {
     /// seed the CTX denominator when `/props` did not supply `n_ctx`.
     strata_capacity: Option<u64>,
     sglang: Option<crate::sglang::SglangMetrics>,
+    vllm: Option<crate::vllm::VllmMetrics>,
     json: bool,
 }
 

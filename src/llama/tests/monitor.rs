@@ -1286,3 +1286,56 @@ fn sglang_prefill_window_handles_slow_polls_resets_and_missing_counters() {
     assert_eq!(monitor.sglang_prefill_rate(None, at(13)), None);
     assert_eq!(monitor.sglang_prefill_rate(Some(300.0), at(14)), None);
 }
+
+#[test]
+fn vllm_uses_per_engine_deltas_and_keeps_cache_tokens_out_of_live_prefill() {
+    let backend = spawn_backend(|path, sample| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+
+        let (generated_a, generated_b) = [(50, 100), (55, 110), (1, 200), (2, 201)][sample];
+        let mut body = String::new();
+        for (engine, generated) in [generated_a, generated_b].into_iter().enumerate() {
+            let labels = format!(r#"model_name="vLLM Test",engine="{engine}""#);
+            body.push_str(&format!(
+                r#"vllm:num_requests_running{{{labels}}} 1
+vllm:num_requests_waiting{{{labels}}} 2
+vllm:num_requests_waiting_by_reason{{{labels},reason="capacity"}} 2
+vllm:prompt_tokens_total{{{labels}}} {}
+vllm:prompt_tokens_cached_total{{{labels}}} {}
+vllm:prompt_tokens_by_source_total{{{labels},source="local_compute"}} {}
+vllm:generation_tokens_total{{{labels}}} {generated}
+"#,
+                100 + 100 * sample,
+                50 + 90 * sample,
+                50 + 10 * sample
+            ));
+        }
+        (200, "text/plain", body)
+    });
+
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let first = monitor.sample();
+    assert_eq!(first.backend, crate::domain::ServerBackend::Vllm);
+    assert_eq!(first.model, "vLLM Test");
+    assert_eq!(first.active_requests, Some(2.0));
+    assert_eq!(first.deferred_requests, Some(4.0));
+    assert_eq!(first.prompt_total, Some(200.0));
+    assert_eq!(first.prompt_cached_total, Some(100.0));
+    assert_eq!(first.generation_tps, None);
+
+    let second = monitor.sample();
+    let computed = second.prompt_tps.unwrap();
+    let generated = second.generation_tps.unwrap();
+    // Two engines computed 20 prompt tokens and generated 15 tokens over
+    // the same interval. The other 180 prompt tokens came from cache.
+    assert!((computed / generated - 20.0 / 15.0).abs() < 1e-10);
+    assert_eq!(second.generation_avg_tps, None);
+
+    let reset = monitor.sample();
+    assert_eq!(reset.generated_total, Some(201.0));
+    assert_eq!(reset.generation_tps, None);
+    assert!(reset.prompt_tps.is_some());
+    assert!(monitor.sample().generation_tps.is_some());
+}

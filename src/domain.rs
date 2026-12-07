@@ -877,6 +877,8 @@ pub enum ServerBackend {
     Strata,
     /// SGLang: a Prometheus exposition carrying the `sglang:` namespace.
     Sglang,
+    /// vLLM: recognised V1 Prometheus metrics.
+    Vllm,
 }
 
 impl ServerBackend {
@@ -887,6 +889,7 @@ impl ServerBackend {
             ServerBackend::LlamaCpp => "llama.cpp",
             ServerBackend::Strata => "Strata",
             ServerBackend::Sglang => "SGLang",
+            ServerBackend::Vllm => "vLLM",
         }
     }
 }

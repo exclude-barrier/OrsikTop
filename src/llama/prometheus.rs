@@ -72,3 +72,29 @@ pub(crate) fn parse_prometheus(input: &str) -> Vec<MetricSample> {
 
     metrics
 }
+
+/// Decode one Prometheus label by its exact key.
+pub(crate) fn metric_label(sample: &MetricSample, key: &str) -> Option<String> {
+    let mut labels = sample.labels.as_deref()?;
+    while !labels.is_empty() {
+        let (name, value) = labels.split_once('=')?;
+        let mut chars = value.trim_start().strip_prefix('"')?.chars();
+        let mut decoded = String::new();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => match chars.next()? {
+                    'n' => decoded.push('\n'),
+                    c @ ('"' | '\\') => decoded.push(c),
+                    _ => return None,
+                },
+                c => decoded.push(c),
+            }
+        }
+        if name.trim() == key {
+            return Some(decoded);
+        }
+        labels = chars.as_str().trim_start().strip_prefix(',')?;
+    }
+    None
+}

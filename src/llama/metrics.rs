@@ -20,6 +20,7 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
                 strata_live: Some(crate::strata::live_rates(&value)),
                 strata_capacity: crate::strata::engine_capacity(&value),
                 sglang: None,
+                vllm: None,
                 json: true,
             },
             _ => ParsedMetrics {
@@ -29,14 +30,22 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
                 strata_live: None,
                 strata_capacity: None,
                 sglang: None,
+                vllm: None,
                 json: true,
             },
         }
     } else {
         let mut samples = parse_prometheus(text);
         let sglang = crate::sglang::normalize(&mut samples);
+        let vllm = if sglang.is_none() {
+            crate::vllm::VllmMetrics::normalize(&mut samples)
+        } else {
+            None
+        };
         let format = if sglang.is_some() {
             MetricsFormat::Sglang
+        } else if vllm.is_some() {
+            MetricsFormat::Vllm
         } else {
             MetricsFormat::Prometheus
         };
@@ -47,6 +56,7 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
             strata_live: None,
             strata_capacity: None,
             sglang,
+            vllm,
             json: false,
         }
     }

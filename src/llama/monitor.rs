@@ -43,6 +43,7 @@ impl LlamaMonitor {
             client,
             base: server.trim_end_matches('/').to_string(),
             previous_metrics: PreviousMetricCounters::default(),
+            previous_vllm: None,
             sglang_prefill: std::collections::VecDeque::new(),
             previous_slots: PreviousSlotCounters::default(),
             props: CachedProps::default(),
@@ -152,6 +153,7 @@ impl LlamaMonitor {
                 strata_live: None,
                 strata_capacity: None,
                 sglang: None,
+                vllm: None,
                 json: false,
             });
         let metrics = parsed.samples;
@@ -160,7 +162,7 @@ impl LlamaMonitor {
             // A recognised Strata endpoint is available even when a particular
             // sample exposes no counters: the fields stay `—`, not fabricated.
             Some(MetricsFormat::Strata) => true,
-            Some(MetricsFormat::Sglang) => true,
+            Some(MetricsFormat::Sglang | MetricsFormat::Vllm) => true,
             Some(MetricsFormat::Prometheus) => metrics_text.is_some() && !metrics.is_empty(),
             None => false,
         };
@@ -289,9 +291,7 @@ impl LlamaMonitor {
         if format_changed || since_changed {
             self.previous_metrics = PreviousMetricCounters::default();
             self.sglang_prefill.clear();
-            if self.last_metrics_format == Some(MetricsFormat::Sglang)
-                || parsed.format == Some(MetricsFormat::Sglang)
-            {
+            if format_changed {
                 self.last_spec_acceptance_pct = None;
                 self.last_spec_acceptance_at = None;
             }
@@ -372,6 +372,23 @@ impl LlamaMonitor {
                 .decode_tps
                 .filter(|_| stats.active_requests.is_some_and(|active| active > 0.0));
         }
+
+        self.previous_vllm = match (parsed.vllm, metrics_received_at) {
+            (Some(vllm), Some(at)) => {
+                if stats.model.is_empty() {
+                    if let Some(model) = vllm.model.as_deref() {
+                        stats.model = crate::redact::sanitize_display_text(
+                            model,
+                            super::MAX_MODEL_DISPLAY_CHARS,
+                        );
+                    }
+                }
+                (stats.prompt_tps, stats.generation_tps) =
+                    vllm.live_rates(at, self.previous_vllm.as_ref());
+                Some((at, vllm))
+            }
+            _ => None,
+        };
 
         if stats.model.is_empty() {
             stats.model = UNKNOWN_MODEL_LABEL.to_string();
