@@ -14,6 +14,40 @@ unangetastet, es wird kein Inferenz-/Modellserver kontaktiert und kein echter
 llama.cpp befragt. Es werden ausschließlich lokale Mock-Server im Testprozess
 verwendet.
 
+## Vergleich mit v0.4.5 (2026-12-07)
+
+Die Messung verwendet `v0.4.5` (`6341bb3`) und `b941b56`. Beide Testbinaries
+wurden mit Rust 1.99.1 und `cargo test --release --locked --no-run` gebaut.
+Die Tests liefen abwechselnd auf demselben Cloud-Host mit gleicher Bindung an
+zwei logische CPUs. Jede Zahl ist der Median aus fünf Läufen.
+
+| Messgröße | v0.4.5 | `b941b56` |
+| --- | ---: | ---: |
+| 1 Slot zuordnen | 13 ns | 9 ns |
+| 16 Slots zuordnen | 535 ns | 590 ns |
+| 128 Slots zuordnen | 32.364 ns | 4.446 ns |
+| System-Snapshot mit 400 Prozessen kopieren | 27.807 ns | 25 ns |
+| CPU-Zeit für 50.000 Snapshot-Kopien inkl. Teststart | 1.391 ms | 3,0 ms |
+| HTTP-Poll, 1 simulierter Server | 282 µs | 319 µs |
+| HTTP-Poll, 4 simulierte Server | 1.259 µs | 1.240 µs |
+| HTTP-Poll, 16 simulierte Server | 5.824 µs | 5.427 µs |
+
+Zum Messen der Slot-Zuordnung liefen dieselben Produktionsfunktionen mit
+denselben vollständigen Slot-Antworten in umgekehrter Reihenfolge. Die
+Slot-Messung umfasst je Lauf 200.000 Zuordnungen für einen Slot, 100.000
+für 16 Slots und 10.000 für 128 Slots. Die Ein-Slot-Variante mit HashMap lag
+in der ersten Messreihe bei 76 ns. Der Sonderfall für genau einen Slot
+vermeidet diese Allokation.
+
+Die Snapshot-Messung klont `bench_dashboard(16, 400).system` mit
+`std::hint::black_box`. Die 25 ns beziehen sich auf das Klonen eines bereits
+vorliegenden Snapshots. Die Prozesserfassung findet außerhalb der Messschleife
+statt. Für die HTTP-Zahlen lief
+`perf_baseline_benchmark_for_dirty_only_redraw_and_polling` aus beiden
+Revisionen. Die mittlere Zykluszeit für 16 Server lag über die fünf Läufe
+bei 4.996–8.433 µs (v0.4.5) beziehungsweise 4.978–5.688 µs (`b941b56`).
+Diese Streuung begrenzt die Aussagekraft für die HTTP-Latenz.
+
 ## Quellstand und Provenienz (F6)
 
 - **Quellstand:** HEAD `2e0d37f` **plus uncommittete Worktree-Änderungen** —

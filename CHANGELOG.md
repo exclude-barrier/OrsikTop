@@ -14,11 +14,15 @@ All notable changes to OrsikTop will be documented here.
 
 ### Changed
 
+- Pair single-slot samples without allocating a lookup table.
+
 - Pair slot samples in linear time and share process lists across snapshots.
 - Retry unsupported inference metadata endpoints on the normal refresh interval.
 - Show a gap when telemetry is missing from a history sample.
 
 ### Fixed
+
+- Reset the SGLang prefill baseline when an individual metric series resets or the series set changes.
 
 - Measure live LLM throughput using the receive time of each metrics or slots response.
 - Preserve unknown slot activity and fall back to server counters when slot throughput is incomplete.
