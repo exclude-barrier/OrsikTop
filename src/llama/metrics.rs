@@ -19,6 +19,7 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
                 strata_since: crate::strata::totals_since(&value),
                 strata_live: Some(crate::strata::live_rates(&value)),
                 strata_capacity: crate::strata::engine_capacity(&value),
+                sglang: None,
                 json: true,
             },
             _ => ParsedMetrics {
@@ -27,16 +28,25 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
                 strata_since: None,
                 strata_live: None,
                 strata_capacity: None,
+                sglang: None,
                 json: true,
             },
         }
     } else {
+        let mut samples = parse_prometheus(text);
+        let sglang = crate::sglang::normalize(&mut samples);
+        let format = if sglang.is_some() {
+            MetricsFormat::Sglang
+        } else {
+            MetricsFormat::Prometheus
+        };
         ParsedMetrics {
-            samples: parse_prometheus(text),
-            format: Some(MetricsFormat::Prometheus),
+            samples,
+            format: Some(format),
             strata_since: None,
             strata_live: None,
             strata_capacity: None,
+            sglang,
             json: false,
         }
     }

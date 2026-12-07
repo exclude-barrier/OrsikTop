@@ -6,6 +6,8 @@ All notable changes to OrsikTop will be documented here.
 
 ### Added
 
+- Monitor explicitly configured SGLang endpoints through their Prometheus metrics.
+
 - Show NVIDIA per-process VRAM from NVML when the driver reports it.
 
 ### Changed

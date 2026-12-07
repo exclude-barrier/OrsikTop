@@ -43,6 +43,7 @@ impl LlamaMonitor {
             client,
             base: server.trim_end_matches('/').to_string(),
             previous_metrics: PreviousMetricCounters::default(),
+            sglang_prefill: std::collections::VecDeque::new(),
             previous_slots: PreviousSlotCounters::default(),
             props: CachedProps::default(),
             last_spec_acceptance_pct: None,
@@ -150,6 +151,7 @@ impl LlamaMonitor {
                 strata_since: None,
                 strata_live: None,
                 strata_capacity: None,
+                sglang: None,
                 json: false,
             });
         let metrics = parsed.samples;
@@ -158,6 +160,7 @@ impl LlamaMonitor {
             // A recognised Strata endpoint is available even when a particular
             // sample exposes no counters: the fields stay `—`, not fabricated.
             Some(MetricsFormat::Strata) => true,
+            Some(MetricsFormat::Sglang) => true,
             Some(MetricsFormat::Prometheus) => metrics_text.is_some() && !metrics.is_empty(),
             None => false,
         };
@@ -285,6 +288,13 @@ impl LlamaMonitor {
             && parsed.strata_since != self.last_strata_since;
         if format_changed || since_changed {
             self.previous_metrics = PreviousMetricCounters::default();
+            self.sglang_prefill.clear();
+            if self.last_metrics_format == Some(MetricsFormat::Sglang)
+                || parsed.format == Some(MetricsFormat::Sglang)
+            {
+                self.last_spec_acceptance_pct = None;
+                self.last_spec_acceptance_at = None;
+            }
         }
         self.last_metrics_format = parsed.format;
         if parsed.format == Some(MetricsFormat::Strata) {
@@ -343,6 +353,26 @@ impl LlamaMonitor {
             }
         }
 
+        if let (Some(sglang), Some(at)) = (parsed.sglang, metrics_received_at) {
+            if stats.context_size == 0 {
+                stats.context_size = sglang.context_capacity.unwrap_or_default();
+            }
+            if stats.model.is_empty() {
+                if let Some(model) = sglang.model {
+                    stats.model = crate::redact::sanitize_display_text(
+                        &model,
+                        super::MAX_MODEL_DISPLAY_CHARS,
+                    );
+                }
+            }
+            stats.spec_enabled |= sglang.spec_enabled;
+            // Completed-request totals are reported separately from live rates.
+            stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
+            stats.generation_tps = sglang
+                .decode_tps
+                .filter(|_| stats.active_requests.is_some_and(|active| active > 0.0));
+        }
+
         if stats.model.is_empty() {
             stats.model = UNKNOWN_MODEL_LABEL.to_string();
         }
@@ -356,6 +386,35 @@ impl LlamaMonitor {
         sanitize_error_text(&mut stats);
 
         stats
+    }
+
+    pub(super) fn sglang_prefill_rate(&mut self, tokens: Option<f64>, now: Instant) -> Option<f64> {
+        let history = &mut self.sglang_prefill;
+        let Some(tokens) = tokens else {
+            history.clear();
+            return None;
+        };
+        if history
+            .back()
+            .is_some_and(|(_, previous)| tokens < *previous)
+        {
+            history.clear();
+        }
+        // Keep the sample immediately before the window, including when
+        // the polling interval itself is longer than five seconds.
+        let window = Duration::from_secs(5);
+        while history
+            .get(1)
+            .is_some_and(|(at, _)| now.duration_since(*at) >= window)
+        {
+            history.pop_front();
+        }
+        let rate = history.front().and_then(|(at, previous)| {
+            let seconds = now.duration_since(*at).as_secs_f64();
+            (seconds > 0.0).then(|| (tokens - previous) / seconds)
+        });
+        history.push_back((now, tokens));
+        rate
     }
 
     pub(crate) fn props_needs_refresh(&self) -> bool {
