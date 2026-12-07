@@ -60,6 +60,15 @@ reported `clocks` only; utilization, memory, temperature, power, fan, PCIe and
 enc/dec stayed `—`. CPU: `1304 MHz`/`26 °C` (Auto) and `1070 MHz`/`26 °C`
 (i915 run). No inference server was contacted.
 
+## Roadmap verification (2026-12-07)
+
+On the Cloud workspace, the integration at `757341c` passed 614 regular
+Rust tests and seven Python release tests. The five opt-in application tests
+also passed in a single-threaded run, including 60 seconds each with 1, 4 and
+16 simulated servers. The optimized build and the `--help` and `diag` smoke
+checks completed. The workspace had no GPU devices, so this run provides
+fixture and host-software evidence for the new paths.
+
 ## Matrix
 
 | Functional area | Live (real hardware / backend) | Fixture only | Unknown (neither) | Key evidence |
