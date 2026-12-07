@@ -84,6 +84,23 @@ fn current_zero_history_is_a_real_measurement_but_a_later_gap_is_not() {
 }
 
 #[test]
+fn llm_rate_header_reports_the_measured_window_max_below_one() {
+    let now = Instant::now();
+    let samples = VecDeque::from([
+        TimedSample {
+            at: now - Duration::from_secs(1),
+            value: 0.5,
+        },
+        TimedSample {
+            at: now,
+            value: 0.2,
+        },
+    ]);
+    let text = render_column(2, &samples, Some(now));
+    assert!(text.contains("0.2 tok/s · max 0.5"), "{text}");
+}
+
+#[test]
 fn missing_host_sensor_hides_current_header_without_erasing_valid_history() {
     let mut state = UiState::default();
     state.push_sample(

@@ -21,6 +21,8 @@ mod system;
 mod testutil;
 mod ui;
 mod vllm;
+#[cfg(windows)]
+mod windows_host;
 
 use std::{
     env, fs, io,
@@ -194,6 +196,9 @@ fn sibling_updater(exe: &Path) -> Option<PathBuf> {
 }
 
 fn run_updater() -> Result<(), Box<dyn std::error::Error>> {
+    if cfg!(windows) {
+        return Err("To update a portable installation, close OrsikTop and replace orsiktop.exe with the executable from the new release ZIP.".into());
+    }
     // Never fall back to PATH: a same-named binary earlier on PATH would be
     // executed with the user's privileges.
     let Some(path) = env::current_exe()
@@ -286,7 +291,12 @@ fn run_uninstall(purge: bool) -> Result<(), Box<dyn std::error::Error>> {
     let cargo_install = is_cargo_install_dir(dir);
     let mut lines = Vec::new();
 
-    if cargo_install {
+    if cfg!(windows) {
+        lines.push(
+            "Close OrsikTop and delete orsiktop.exe to remove the portable installation."
+                .to_string(),
+        );
+    } else if cargo_install {
         lines.push(
             "OrsikTop was installed with Cargo, so the binaries were left in place. Remove it with:"
                 .to_string(),
@@ -614,6 +624,7 @@ mod tests {
         assert!(auto_target.auto);
     }
 
+    #[cfg(unix)]
     #[test]
     fn uninstall_entries_only_lists_regular_binaries_and_classifies_symlinks() {
         let dir = unique_temp_dir("uninstall-entries");
@@ -665,6 +676,7 @@ mod tests {
         assert!(!is_cargo_install_dir(other_dir));
     }
 
+    #[cfg(unix)]
     #[test]
     fn updater_wait_times_out_a_hung_process() {
         // A process that outlives the deadline must be killed and reported
@@ -685,6 +697,7 @@ mod tests {
         assert!(child.try_wait().unwrap().is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn updater_wait_returns_failure_for_nonzero_exit() {
         let mut child = Command::new("sh")
@@ -702,9 +715,7 @@ mod tests {
 
     #[test]
     fn sibling_updater_is_resolved_only_next_to_the_binary() {
-        let dir = std::env::temp_dir().join(format!("orsiktop-updater-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = unique_temp_dir("sibling-updater");
         let exe = dir.join("orsiktop");
         fs::write(&exe, b"binary").unwrap();
         assert_eq!(sibling_updater(&exe), None);

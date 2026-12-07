@@ -1,6 +1,8 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use crate::system::{RealSys, Sys};
+#[cfg(not(windows))]
+use crate::system::RealSys;
+use crate::system::Sys;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum CpuVendor {
@@ -85,8 +87,27 @@ fn count_kind(kinds: &[CpuCoreKind], target: CpuCoreKind) -> usize {
     kinds.iter().filter(|kind| **kind == target).count()
 }
 
+#[cfg(not(windows))]
 pub fn detect_cpu_topology(logical_cpus: usize) -> CpuTopology {
     detect_topology(logical_cpus, &RealSys)
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_cpu_topology(system: &sysinfo::System) -> CpuTopology {
+    let logical_cpus = system.cpus().len();
+    let (vendor, model) = system.cpus().first().map_or_else(
+        || (CpuVendor::Unknown, "unknown".to_string()),
+        |cpu| (cpu_vendor(cpu.vendor_id()), clean_model_name(cpu.brand())),
+    );
+    CpuTopology {
+        vendor,
+        model,
+        logical_cpus,
+        physical_cores: sysinfo::System::physical_core_count().ok(),
+        core_kinds: vec![CpuCoreKind::Unknown; logical_cpus],
+        online: vec![true; logical_cpus],
+        ..Default::default()
+    }
 }
 
 pub fn detect_topology<S: Sys>(logical_cpus: usize, sys: &S) -> CpuTopology {
@@ -175,12 +196,7 @@ fn parse_cpu_identity(cpuinfo: &str) -> (CpuVendor, String) {
         let value = value.trim();
 
         if key == "vendor_id" && vendor == CpuVendor::Unknown {
-            vendor = match value {
-                "GenuineIntel" => CpuVendor::Intel,
-                "AuthenticAMD" => CpuVendor::Amd,
-                _ if !value.is_empty() => CpuVendor::Other,
-                _ => CpuVendor::Unknown,
-            };
+            vendor = cpu_vendor(value);
         }
 
         if model.is_empty() && matches!(key, "model name" | "Processor" | "Hardware") {
@@ -193,6 +209,15 @@ fn parse_cpu_identity(cpuinfo: &str) -> (CpuVendor, String) {
     }
 
     (vendor, model)
+}
+
+fn cpu_vendor(id: &str) -> CpuVendor {
+    match id {
+        "GenuineIntel" => CpuVendor::Intel,
+        "AuthenticAMD" => CpuVendor::Amd,
+        "" => CpuVendor::Unknown,
+        _ => CpuVendor::Other,
+    }
 }
 
 fn clean_model_name(value: &str) -> String {

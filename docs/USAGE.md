@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-OrsikTop observes inference servers and the local Linux machine. It never sends inference requests or changes server configuration. CPU, RAM, GPU and process panels always describe the host running OrsikTop, even when the selected LLM endpoint is remote.
+OrsikTop observes inference servers and the local Linux or Windows machine. It never sends inference requests or changes server configuration. CPU, RAM, GPU and process panels always describe the host running OrsikTop, even when the selected LLM endpoint is remote.
 
 ## Controls
 
@@ -21,13 +21,13 @@ OrsikTop observes inference servers and the local Linux machine. It never sends 
 | Expand / collapse a same-program group | right-click its row |
 | Sort processes | click `PID`, `PROGRAM`, `CPU`, `MEM` or `THR` |
 
-`Esc` closes an open dialog before it quits the dashboard. The help popup includes a metric legend. The full dashboard needs 72×22 terminal cells; between that size and the 54×16 minimum, a reduced layout shows the essentials. Below the minimum, resize the terminal to continue.
+`Esc` closes an open dialog before it quits the dashboard. The help popup includes a metric legend. The full dashboard needs 72×22 terminal cells; between that size and the 54×16 minimum, a reduced layout shows the essentials. From 110 columns and about 40 rows (32 while no server is connected) the inference-first layout puts LLM INFERENCE and its 60 s THROUGHPUT graphs (decode above prefill) on top, then GPU with a SLOTS panel beside SYSTEM, then HISTORY and PROCESSES. Smaller terminals keep the classic layout. Below the minimum, resize the terminal to continue.
 
 The main refresh interval is adjustable from 100 to 10,000 ms. LLM polling has a 250 ms floor; a 100 ms UI setting does not mean 100 ms HTTP polling. Process refresh and offline grace have separate settings.
 
 ## Server discovery
 
-With **Auto discovery = ON**, OrsikTop reads local `/proc` command lines for `llama-server` and `llama serve`, deriving endpoints from their host and port arguments. Wildcard bindings such as `0.0.0.0` or `::` are reached through loopback. It does not scan the LAN and does not discover Strata processes.
+With **Auto discovery = ON**, OrsikTop reads the command lines of local `llama-server` and `llama serve` processes and derives endpoints from their host and port arguments. Linux uses `/proc`. Windows looks for `llama-server.exe` and `llama.exe` and needs read access to their process details. Wildcard bindings such as `0.0.0.0` or `::` are reached through loopback. Discovery stays on the local host and is specific to llama.cpp. Configure Strata or a server that cannot be discovered in Settings or with `--server`.
 
 All discovered local llama.cpp endpoints and configured endpoints join the server set. The monitoring cap prioritizes the primary configured endpoint, then additional configured endpoints, then discovered servers. The preferred startup selection is a discovered server, ordered by port and endpoint rather than PID, otherwise the saved primary endpoint or `http://127.0.0.1:8080`. If that preferred target is not in the monitored set, the first monitored endpoint is selected. The default loopback endpoint is added only when the server set would otherwise be empty.
 
@@ -86,7 +86,7 @@ The primary Host/IP and Port fields preserve the endpoint's scheme, path, creden
 
 ### Configuration file
 
-Settings are stored at `$XDG_CONFIG_HOME/orsiktop/config`, or `~/.config/orsiktop/config` when `XDG_CONFIG_HOME` is unset. The format is line-oriented `key=value`:
+On Linux, settings are stored at `$XDG_CONFIG_HOME/orsiktop/config`, or `~/.config/orsiktop/config` when `XDG_CONFIG_HOME` is unset. On Windows they are stored at `%LOCALAPPDATA%\orsiktop\config`. The format is line-oriented `key=value`:
 
 ```text
 server=http://127.0.0.1:8080

@@ -12,11 +12,25 @@ use std::time::{Duration, Instant};
 use nvml_wrapper::{
     bitmasks::device::ThrottleReasons,
     enum_wrappers::device::{Clock, PcieUtilCounter, TemperatureSensor},
+    error::NvmlError,
     Device, Nvml,
 };
 
 use super::{GpuProvider, GpuStats};
 use crate::domain::{is_mig_uuid, normalize_pci_bdf, DeviceId, GpuSelector};
+
+#[cfg(not(windows))]
+pub(crate) fn init_nvml() -> Result<Nvml, NvmlError> {
+    Nvml::init()
+}
+
+#[cfg(windows)]
+pub(crate) fn init_nvml() -> Result<Nvml, NvmlError> {
+    let library = crate::windows_host::nvml_library_paths()
+        .find(|path| path.is_file())
+        .ok_or(NvmlError::LibraryNotFound)?;
+    Nvml::builder().lib_path(library.as_os_str()).init()
+}
 
 /// One MIG child device of a physical GPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,7 +307,7 @@ struct ResolvedSample<'nvml> {
 
 impl NvidiaGpuProvider {
     pub(crate) fn new(selector: GpuSelector) -> Self {
-        match Nvml::init() {
+        match init_nvml() {
             Ok(nvml) => {
                 let count = nvml.device_count().unwrap_or(0);
                 let mut devices = Vec::with_capacity(count as usize);

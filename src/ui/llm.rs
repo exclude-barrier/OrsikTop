@@ -1,21 +1,22 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use std::time::Instant;
 
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
 use super::gpu_panel::gpu_attribution_label;
 use super::history::draw_llm_rate_history;
 use super::widgets::{
-    compact_tokens, format_sample_age, format_uptime, grouped_f64, grouped_u64, label_span,
-    llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
+    compact_tokens, fine_bar_spans, format_sample_age, format_uptime, grouped_f64, grouped_u64,
+    label_span, llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
 };
-use super::{UiState, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::{UiState, BLUE, BRIGHT_GREEN, CYAN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, LlmSlotInfo, LlmStats};
 
 pub(super) fn draw_llm(
@@ -25,6 +26,20 @@ pub(super) fn draw_llm(
     state: &UiState,
     gpu_map: &GpuMapping,
 ) {
+    draw_llm_with(frame, area, llm, state, gpu_map, true);
+}
+
+/// `slot_overview_row`: draw the one-line per-slot overview under CTX. The
+/// inference-first layout turns it off because its SLOTS panel shows the
+/// same slots in full.
+pub(super) fn draw_llm_with(
+    frame: &mut Frame,
+    area: Rect,
+    llm: &LlmStats,
+    state: &UiState,
+    gpu_map: &GpuMapping,
+    slot_overview_row: bool,
+) {
     // While the connection is being re-established the panel keeps showing the
     // last good sample (offline grace). Mark the whole panel as not fresh so
     // the held values cannot be mistaken for live telemetry.
@@ -33,10 +48,7 @@ pub(super) fn draw_llm(
     } else {
         " LLM INFERENCE "
     };
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+    let block = section_block(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -288,7 +300,7 @@ pub(super) fn draw_llm(
     if inner.width >= 78 {
         hero.push(llm_sep());
         hero.push(label_span("PREFILL "));
-        hero.push(value_span(&live_pp, if pp_active { WHITE } else { MUTED }));
+        hero.push(value_span(&live_pp, if pp_active { BLUE } else { MUTED }));
         hero.push(llm_sep());
         hero.push(label_span("CTX "));
         if context_used.is_some() && llm.context_size > 0 {
@@ -372,7 +384,7 @@ pub(super) fn draw_llm(
     // Compact per-slot context overview, directly below the CTX row it
     // supplements. Multi-slot servers only; on narrow widths the whole row is
     // dropped before any core metric is.
-    if llm.slots_available && llm.slot_count > 1 {
+    if slot_overview_row && llm.slots_available && llm.slot_count > 1 {
         if let Some(overview) =
             llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)
         {
@@ -861,7 +873,7 @@ pub(super) fn context_color(percent: f64) -> Color {
         v if v >= 97.0 => RED,
         v if v >= 90.0 => ORANGE,
         v if v >= 80.0 => YELLOW,
-        _ => ORK_GREEN,
+        _ => CYAN,
     }
 }
 
@@ -893,4 +905,111 @@ pub(super) fn friendly_llm_error(error: &str) -> String {
     } else {
         format!("LLAMA · {error}")
     }
+}
+
+/// Width of the per-slot context bar in the SLOTS panel, in cells.
+const SLOT_BAR_WIDTH: usize = 16;
+
+/// The SLOTS panel of the inference-first layout: one row per `/slots` entry
+/// with its state, a context bar and `used / capacity`. The slot that supplies
+/// the main CTX row is marked `*` (never by colour alone). Without `/slots`
+/// the panel says so instead of inventing slot state; rows that do not fit end
+/// in a `+N more` line.
+pub(super) fn draw_slots(frame: &mut Frame, area: Rect, llm: &LlmStats) {
+    let title = if llm.connected && llm.slots_available {
+        format!(" SLOTS · {}/{} busy ", llm.busy_slots, llm.slot_count)
+    } else {
+        " SLOTS ".to_string()
+    };
+    let block = section_block(title.clone());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 24 || inner.height == 0 {
+        return;
+    }
+
+    let lines = slot_panel_lines(llm, inner.width, inner.height);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+pub(super) fn slot_panel_lines(llm: &LlmStats, width: u16, height: u16) -> Vec<Line<'static>> {
+    if !llm.connected {
+        return vec![Line::from(vec![
+            label_span(" SLOTS "),
+            value_span("—", MUTED),
+        ])];
+    }
+    if !llm.slots_available || llm.slot_overview.is_empty() {
+        return vec![Line::from(vec![
+            label_span(" —  "),
+            Span::styled(
+                "slot state needs the server's /slots endpoint",
+                Style::default().fg(MUTED),
+            ),
+        ])];
+    }
+
+    let bar_width = SLOT_BAR_WIDTH.min((width as usize).saturating_sub(30));
+    let rows = height as usize;
+    let slots = &llm.slot_overview;
+    // Keep one row for the `+N more` notice when not every slot fits.
+    let shown = if slots.len() > rows {
+        rows.saturating_sub(1)
+    } else {
+        slots.len()
+    };
+
+    let mut lines: Vec<Line<'static>> = slots[..shown]
+        .iter()
+        .map(|slot| {
+            let marker = if llm.context_slot_id == Some(slot.id) {
+                "*"
+            } else {
+                " "
+            };
+            let (state, state_color) = if slot.busy {
+                ("BUSY", BRIGHT_GREEN)
+            } else {
+                ("IDLE", MUTED)
+            };
+            let mut spans = vec![
+                Span::styled(
+                    format!(" S{:<3}{marker}", slot.id),
+                    Style::default()
+                        .fg(if slot.busy { WHITE } else { MUTED })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{state:<6}"), Style::default().fg(state_color)),
+            ];
+            match (slot.context_used, slot.context_size) {
+                (Some(used), Some(size)) if size > 0 => {
+                    let pct = (used as f64 / size as f64 * 100.0).clamp(0.0, 100.0);
+                    if bar_width > 0 {
+                        spans.extend(fine_bar_spans("CTX", pct, bar_width, context_color(pct)));
+                    }
+                    spans.push(value_span(
+                        &format!(
+                            " {pct:>5.1}%  {} / {}",
+                            compact_tokens(used),
+                            compact_tokens(size)
+                        ),
+                        WHITE,
+                    ));
+                }
+                (Some(used), _) => {
+                    spans.push(value_span(&format!(" {} / —", compact_tokens(used)), WHITE));
+                }
+                (None, _) => spans.push(value_span(" —", MUTED)),
+            }
+            Line::from(spans)
+        })
+        .collect();
+
+    if shown < slots.len() {
+        lines.push(Line::from(Span::styled(
+            format!(" +{} more", slots.len() - shown),
+            Style::default().fg(MUTED),
+        )));
+    }
+    lines
 }

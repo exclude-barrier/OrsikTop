@@ -314,6 +314,28 @@ Base row — **NVIDIA discrete** — on an NVIDIA host with the driver loaded.
   `nvidia-smi` cross-check above); re-run the smoke on every visit to an NVIDIA
   host.
 
+#### Windows x64 with NVIDIA RTX 4090 (`cf-desktop`, pending)
+
+1. Verify the SHA-256 of the portable Windows ZIP against its `.zip.sha256`
+   file, extract it, and record the OrsikTop build and NVIDIA driver version.
+   From the extracted directory, run the idle checks in PowerShell.
+
+   ```powershell
+   .\orsiktop.exe --version
+   nvidia-smi
+   .\orsiktop.exe diag
+   .\orsiktop.exe --gpu 0 diag
+   ```
+
+2. Verify that automatic selection and NVIDIA index `0` identify the RTX 4090.
+   Start a local GPU-offloaded llama.cpp server with `--metrics --slots`, then
+   start OrsikTop and send a request long enough to sample during decoding.
+3. During decoding, capture the OrsikTop GPU and LLM panels alongside a fresh
+   `nvidia-smi` sample. Compare GPU identity, utilization, VRAM, temperature and
+   power where both report them. Record the model, llama.cpp build, available
+   fields and timestamps. The two samples can differ because their polling
+   intervals differ. NVML per-process GPU memory is unavailable under WDDM.
+
 ### 5. Recording evidence
 
 A live result counts only when it is captured as: the **host** (box name),

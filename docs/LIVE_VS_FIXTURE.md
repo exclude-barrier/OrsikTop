@@ -26,7 +26,7 @@ Three levels; a capability is classified by the strongest evidence it has:
 - **Unknown** — neither live nor fixture evidence: not measured on hardware and
   not covered by any test. Must stay explicitly unknown.
 
-Environments (both non-root, kernel `7.2.5-omarchy`; see
+Environments (the Linux hosts ran non-root on kernel `7.2.5-omarchy`; see
 `docs/HARDWARE_SUPPORT.md`):
 
 - **Dev box** — Intel Core Ultra 9 288V (hybrid P+E), Intel Arc iGPU
@@ -34,10 +34,12 @@ Environments (both non-root, kernel `7.2.5-omarchy`; see
 - **test-desktop** — Intel Core i9-12900K (8P+8E), Intel iGPU (i915,
   `0000:00:02.0`), NVIDIA GeForce RTX 4090 (`0000:01:00.0`), a local
   `llama serve` (b10909, `--parallel 2`). Captured 2026-09-18 (S24).
+- **cf-laptop** — native Windows x64, Intel Core Ultra 9 288V and Arc 140V.
+  Local llama.cpp b12864 on CPU and Vulkan. Captured 2026-12-01.
 - One live backend run (Strata) names no box (commit text only).
 
 Baseline `main @ 2c087a3`, **583 passed / 8 ignored** (historical, recorded at
-that commit; the standing gate is pinned at **610** — 601 run + 9 ignored,
+that commit; the standing gate is pinned at **618** — 609 run + 9 ignored,
 `.omp/rules/project-context.md`; the S22 stage had pinned 589, the NVML live
 smoke added the ninth ignored test). Line anchors below are point-in-time records
 from before the `ui.rs`/`app.rs`/`llama.rs` decomposition (PR #98, `18c5c4e`);
@@ -84,7 +86,7 @@ fixture and host-software evidence for the new paths.
 | GPU — Intel i915 / Arc dGPU | i915 iGPU on `cf-desktop` (live `--gpu 0000:00:02.0 diag`: clocks available; utilization/memory/temp/power/fan/pcie/encdec `—`) | i915 root-GT and `gt/gt0` fallback, dGfx hwmon (`temp1_input`, PL1) | Arc dGPU live sample | `src/providers/intel.rs::tests` |
 | GPU — NVIDIA MIG | — | Topology, stable child keys, process attribution, UI matching | Exact `MIG-…` UUID form a driver emits; `Device::uuid()` on a child handle | `src/providers/nvidia.rs`, `src/gpu_map.rs`, `src/domain.rs`, `src/ui.rs` |
 | CPU / sensors | Hybrid P+E topology, cpufreq, hwmon temperature, RAPL `None` under non-root (dev box); 2026-10-18 `cf-desktop` diag: i9-12900K P=8/E=8, 4428 MHz, 51 °C, power `—` | LP-E class; conventional (all-P) Intel; **AMD CPU thermal sensors** (`k10temp`/`Tctl`); capacity fallback | — | `src/cpu.rs`, `src/cpu_sensors.rs` tests |
-| Multi-server | — (only a **single** server was ever auto-discovered; parallel polling/isolation/selector never observed live) | Concurrency, per-server isolation, selector rendering, diagnostics inventory | — | `src/app.rs`, `src/discovery_llm.rs`, `src/ui.rs`, `src/diagnostics.rs` tests |
+| Multi-server | Two local llama.cpp servers on `cf-laptop` with simultaneous generation, per-server history, switching, and stop/restart isolation | Slow-endpoint isolation, diagnostics overflow, same-endpoint identity change | — | `src/app.rs`, `src/discovery_llm.rs`, `src/ui.rs`, `src/diagnostics.rs` tests |
 | TUI | Observed on both boxes (rendered against live data) | 116 `TestBackend` render/interaction tests | — | `src/ui/tests/` |
 | Discovery / DRM / GPU mapping / domain | DRM/sysfs discovery + per-process fdinfo on the dev box; BDF identity on both boxes; NVML compute-app mapping on test-desktop | Parser/shape branches; multi-render-node attribution; render-fd mapping branch; `Multi` mapping state | — | `discovery_real_system_smoke`, `drm_real_system_smoke`; `src/discovery.rs`, `src/drm.rs`, `src/gpu_map.rs`, `src/domain.rs` tests |
 | Config / diagnostics / redaction | `orsiktop diag` on test-desktop (`docs/HARDWARE_SUPPORT.md:55`, `:66`), the dev box (`docs/S18_STAGE_SUMMARY.md:72`), and `cf-desktop` on 2026-10-18 with broken NVML (exit `0`, unavailable values) | Parsing, sanitizing, no-secrets rendering; headless CI smoke (no GPU, no server) | — | `src/config.rs`, `src/diagnostics.rs`, `src/redact.rs` tests |
@@ -215,12 +217,15 @@ fixture and host-software evidence for the new paths.
 
 ### Multi-server
 
-- **Live.** **Capability not verified.** Only a **single** local llama.cpp
-  server was ever auto-discovered (test-desktop S24: `LLM ENDPOINT
-  127.0.0.1:8081 ·auto`, `diag` candidate with PID attribution). Parallel
-  polling of several servers, per-server isolation, and the multi-server
-  selector have no live observation. Single-server discovery is live; that is
-  not multi-server operation.
+- **Live (cf-laptop, 2026-12-01).** `orsiktop diag --servers` discovered two
+  local llama.cpp b12864 servers running Ornith-1.5-9B Q4_K_M. The lower port
+  was selected at startup. The selector showed Vulkan generating while the
+  CPU server was idle, then independent decode rates and `1/1` busy slots
+  while both generated. Switching between active servers showed each server's
+  endpoint, context capacity and decode history. Stopping the selected CPU
+  server left the Vulkan request running. The restarted CPU server was
+  rediscovered on the same port with a new 3,072-token context and an idle
+  slot. See `docs/HARDWARE_SUPPORT.md` for the setup.
 - **Fixture.** Concurrency/isolation via in-process fake servers:
   `real_worker_polls_multiple_servers_independently` (`src/app.rs:2873`),
   `an_unreachable_server_does_not_block_a_healthy_one` (`src/app.rs:2921`),
@@ -252,14 +257,14 @@ fixture and host-software evidence for the new paths.
   polls every monitored server concurrently (up to `MAX_MONITORED_SERVERS` = 16,
   `src/domain.rs:25`; servers past the cap are not polled)
   (`real_worker_polls_multiple_servers_independently`,
-  `src/app.rs:2873`), and the concurrent path remains fixture-only (see the
-  Multi-server row above).
+  `src/app.rs:2873`). The Windows live run observed two concurrent servers.
 
 ### TUI
 
-- **Live.** The TUI was observed rendering live data on both boxes (Intel
-  iGPU/xe state, LLM slot state, `—` for unavailable metrics) per
-  `docs/HARDWARE_SUPPORT.md` and `docs/V0_2_6_NOTES.md`.
+- **Live.** The TUI rendered live data on both Linux hosts (Intel iGPU/xe
+  state, LLM slot state, `—` for unavailable metrics) and on Windows
+  `cf-laptop` (LLM slots and throughput). See `docs/HARDWARE_SUPPORT.md`
+  and `docs/V0_2_6_NOTES.md`.
 - **Fixture.** `src/ui/tests/` (116 tests) render to a
   ratatui `TestBackend` buffer and assert on cells, covering the GPU panel PWR
   `—` semantics (`gpu_panel_renders_pwr_unavailable_without_power_telemetry`

@@ -71,19 +71,13 @@ fn ctx_stats_metrics_unavailable(used: u64, capacity: u64) -> LlmStats {
     }
 }
 
-/// The rendered CTX row inside the panel borders (first/last cell stripped,
-/// trailing padding trimmed) — i.e. exactly what the Paragraph had room for.
+/// The rendered CTX row (sections have no side borders; trailing padding
+/// trimmed) — i.e. exactly what the Paragraph had room for.
 /// A row that was clipped by the panel shows its truncated tail here.
 /// Fails loudly if no CTX row was drawn.
 fn ctx_inner_row(rows: &[String]) -> String {
     rows.iter()
         .filter(|row| row.contains("CTX"))
-        .map(|row| {
-            row.chars()
-                .skip(1)
-                .take(row.chars().count().saturating_sub(2))
-                .collect::<String>()
-        })
         .map(|inner| inner.trim_end().to_string())
         .next()
         .unwrap_or_else(|| panic!("no CTX row drawn in the panel:\n{}", rows.join("\n")))
@@ -151,13 +145,13 @@ fn overflowing_ctx_row_drops_the_unit_before_any_digit() {
     // Degradation contract: when the pair *with* unit does not fit, only the
     // unit " tok" is given up first — the complete "used / capacity" pair,
     // separator included, stays intact and no digit is ever truncated.
-    // Panel 43 → inner width 41. Pre-fix the bar stays pinned and the row is
+    // Panel 41 → inner width 41 (sections have no side borders). Pre-fix the bar stays pinned and the row is
     // clipped mid-number ("…78,800 / 1,048,57"), cutting real digits; a form
     // that also drops the separator ("1,048,576/…") would violate the rule as
     // well. The exact tail is asserted, not just the presence of the digits:
     // a row that keeps the numbers but clips the unit would otherwise pass.
     let llm = ctx_stats(78_800, 1_048_576);
-    let rows = render_llm_panel_rows(&llm, 43, 12);
+    let rows = render_llm_panel_rows(&llm, 41, 12);
     let ctx = ctx_inner_row(&rows);
     assert!(
         ctx.ends_with("78,800 / 1,048,576"),
@@ -174,10 +168,10 @@ fn overflowing_ctx_row_drops_the_unit_before_any_digit() {
 fn overflowing_metrics_unavailable_ctx_row_keeps_the_same_degradation() {
     // The /slots-derived CTX row of a reachable server without /metrics
     // (`draw_llm_metrics_unavailable`) follows the identical degradation rule:
-    // the unit goes first, the pair and its separator stay whole (Panel 43 →
+    // the unit goes first, the pair and its separator stay whole (Panel 41 →
     // inner width 41).
     let llm = ctx_stats_metrics_unavailable(78_800, 1_048_576);
-    let rows = render_llm_panel_rows(&llm, 43, 10);
+    let rows = render_llm_panel_rows(&llm, 41, 10);
     let ctx = ctx_inner_row(&rows);
     assert!(
         ctx.ends_with("78,800 / 1,048,576"),

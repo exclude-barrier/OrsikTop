@@ -1,4 +1,5 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -14,8 +15,8 @@ use ratatui::{
 
 use super::widgets::{clamp_percent, compact_rate, fit_cell};
 use super::{
-    LlmHistory, TimedSample, UiState, CYAN, DIM_GREEN, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
-    INNER_GREEN, MUTED, ORK_GREEN, WHITE,
+    LlmHistory, TimedSample, UiState, BLUE, CYAN, DIVIDER, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
+    MUTED, ORK_GREEN,
 };
 use crate::domain::LlmStats;
 
@@ -57,7 +58,7 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "PREFILL",
         &state.llm_history.prefill,
         state.llm_history.last_observed_at,
-        CYAN,
+        BLUE,
         true,
     );
     draw_llm_rate_history_column(
@@ -67,6 +68,33 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         &state.llm_history.decode,
         state.llm_history.last_observed_at,
         ORK_GREEN,
+        false,
+    );
+}
+
+/// DECODE above PREFILL, each a full-width graph: the THROUGHPUT panel of the
+/// inference-first layout, where the panel is too narrow for two columns.
+pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state: &UiState) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+    draw_llm_rate_history_column(
+        frame,
+        rows[0],
+        "DECODE",
+        &state.llm_history.decode,
+        state.llm_history.last_observed_at,
+        ORK_GREEN,
+        false,
+    );
+    draw_llm_rate_history_column(
+        frame,
+        rows[1],
+        "PREFILL",
+        &state.llm_history.prefill,
+        state.llm_history.last_observed_at,
+        BLUE,
         false,
     );
 }
@@ -86,7 +114,7 @@ pub(super) fn draw_llm_rate_history_column(
         } else {
             Borders::NONE
         })
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 8 || inner.height < 2 {
@@ -94,14 +122,14 @@ pub(super) fn draw_llm_rate_history_column(
     }
 
     let latest = latest_history_value(history, observed_at);
-    let scale = history_max(history).max(1.0);
+    let window_max = history_max(history);
     let header = latest.map_or_else(
         || format!(" {title} —"),
         |value| {
             format!(
                 " {title} {} tok/s · max {}",
                 compact_rate(value),
-                compact_rate(scale)
+                compact_rate(window_max)
             )
         },
     );
@@ -127,7 +155,7 @@ pub(super) fn draw_llm_rate_history_column(
             graph.width as usize,
             graph.height as usize,
             color,
-            scale,
+            window_max.max(1.0),
         )),
         graph,
     );
@@ -139,11 +167,16 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
     })
 }
 
-pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
-    let block = Block::default()
-        .title(" HISTORY · 60 s ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM_GREEN));
+/// `include_llm_rates`: add the DECODE/PREFILL cells beside the host graphs.
+/// The inference-first layout passes `false` because its THROUGHPUT panel
+/// already shows both rates; the classic layout passes `true`.
+pub(super) fn draw_history(
+    frame: &mut Frame,
+    area: Rect,
+    state: &UiState,
+    include_llm_rates: bool,
+) {
+    let block = section_block(" HISTORY · 60 s ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -153,7 +186,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
 
     // On a normal full layout, add the two LLM rates beside the host history.
     // Narrow panes keep the 2x2 host grid so the graphs stay readable.
-    if inner.width >= 60 && inner.height >= 10 {
+    if include_llm_rates && inner.width >= 60 && inner.height >= 10 {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -231,7 +264,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, state: &UiState) {
             "PREFILL",
             &state.llm_history.prefill,
             state.llm_history.last_observed_at,
-            WHITE,
+            BLUE,
             false,
             false,
         );
@@ -314,7 +347,7 @@ pub(super) fn draw_history_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -374,7 +407,7 @@ pub(super) fn draw_history_rate_column(
     };
     let block = Block::default()
         .borders(borders)
-        .border_style(Style::default().fg(INNER_GREEN));
+        .border_style(Style::default().fg(DIVIDER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height < 2 {

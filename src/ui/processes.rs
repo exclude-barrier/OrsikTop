@@ -1,18 +1,19 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::widgets::section_block;
 use std::collections::{HashMap, HashSet};
 
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
 use super::widgets::{compact_memory, fit_cell, gpu_cell, pad_cell, thread_cell};
 use super::{
     ProcessDisplayRow, ProcessGroup, ProcessHeaderHit, ProcessRowTarget, ProcessRowsHit,
-    ProcessSortKey, UiState, BRIGHT_GREEN, CYAN, INNER_GREEN, MUTED, ORANGE, ORK_GREEN,
+    ProcessSortKey, UiState, BRIGHT_GREEN, CYAN, DIVIDER, MUTED, ORANGE, ORK_GREEN,
     PROCESS_SELECTED_BG, YELLOW,
 };
 use crate::domain::{ProcessIdentity, ProcessStats};
@@ -259,10 +260,7 @@ pub(super) fn draw_processes(
         )
     };
 
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(ORK_GREEN));
+    let block = section_block(title.clone());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -633,7 +631,7 @@ pub(super) fn draw_process_scrollbar(
             let in_thumb = row >= thumb_start && row < thumb_start + thumb_len;
             Line::from(Span::styled(
                 if in_thumb { "█" } else { "│" },
-                Style::default().fg(if in_thumb { ORK_GREEN } else { INNER_GREEN }),
+                Style::default().fg(if in_thumb { ORK_GREEN } else { DIVIDER }),
             ))
         })
         .collect::<Vec<_>>();

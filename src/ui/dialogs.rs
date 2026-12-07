@@ -11,8 +11,8 @@ use ratatui::{
 
 use super::widgets::{compact_endpoint, fit_cell, format_sample_age, pad_cell};
 use super::{
-    SettingsField, UiState, BRIGHT_GREEN, CYAN, DIM_GREEN, MUTED, ORK_GREEN, PROCESS_SELECTED_BG,
-    RED, WHITE, YELLOW,
+    SettingsField, UiState, BORDER, BRIGHT_GREEN, CYAN, MUTED, ORK_GREEN, PROCESS_SELECTED_BG, RED,
+    WHITE, YELLOW,
 };
 use crate::domain::{ActivityPhase, ServerSummary};
 
@@ -372,14 +372,14 @@ pub(super) fn draw_server_selector(
         if used + 11 <= inner_width {
             header.push(Span::styled(
                 format!("{:<10} ", server.backend.label()),
-                Style::default().fg(DIM_GREEN),
+                Style::default().fg(BORDER),
             ));
             used += 11;
         }
         if inner_width > used {
             header.push(Span::styled(
                 fit_cell(&compact_endpoint(&server.endpoint), inner_width - used),
-                Style::default().fg(DIM_GREEN),
+                Style::default().fg(BORDER),
             ));
         }
         lines.push(Line::from(header));
@@ -686,7 +686,7 @@ pub(super) fn draw_settings_popup(frame: &mut Frame, area: Rect, state: &UiState
                     format!("{:<entry_width$}", fit_cell(&preview, entry_width)),
                     Style::default().fg(WHITE),
                 ),
-                Span::styled("  primary", Style::default().fg(DIM_GREEN)),
+                Span::styled("  primary", Style::default().fg(BORDER)),
             ]),
             PRIMARY_ROW,
         ));
@@ -825,7 +825,7 @@ pub(super) fn draw_settings_popup(frame: &mut Frame, area: Rect, state: &UiState
         for (index, entry) in extras.iter().enumerate().skip(start).take(visible) {
             let selected = focused && index == highlight;
             let (status, status_color) = if monitoring.flags.get(index).copied().unwrap_or(false) {
-                ("monitored", DIM_GREEN)
+                ("monitored", BORDER)
             } else {
                 ("not monitored", YELLOW)
             };

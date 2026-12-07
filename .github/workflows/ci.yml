@@ -81,6 +81,52 @@ jobs:
           # on a headless runner (no GPU, no server) it must still exit 0.
           cargo run --locked -- diag
 
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # 1.99.1
+        with:
+          toolchain: 1.99.1
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Cargo test
+        run: cargo test --all-targets --locked
+
+      - name: Build, smoke test and package
+        shell: pwsh
+        run: |
+          cargo build --profile dist --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = './target/x86_64-pc-windows-msvc/dist/orsiktop.exe'
+          & $binary --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary diag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/package_windows.ps1 -Binary $binary -OutputDirectory ./target/windows-package
+
+      - name: Upload Windows ZIP and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: windows-portable
+          path: target/windows-package/*
+          if-no-files-found: error
+
   # Guarantees the declared floor (rust-version in Cargo.toml) still builds:
   # a dependency whose own rust-version exceeds the floor fails this job with
   # a clear cargo error, so the declared MSRV can never silently rot.
