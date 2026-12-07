@@ -1150,11 +1150,11 @@ fn sglang_separates_live_rates_totals_and_context_capacity() {
         let running = if n == 0 { 3 } else { 0 };
         let generated = if n == 0 { 100 } else { 160 };
         let body = format!(
-            r#"sglang:num_running_reqs{{priority=""}} {running}
-sglang:num_running_reqs{{priority="1"}} {running}
+            r#"sglang:num_running_reqs{{priority="",model_name="Model \"A\""}} {running}
+sglang:num_running_reqs{{priority="1",model_name="Model \"A\""}} {running}
 sglang:num_queue_reqs{{priority=""}} 2
 sglang:num_queue_reqs{{priority="1"}} 2
-sglang:gen_throughput{{model_name="Model \"A\""}} 24
+sglang:gen_throughput{{model_name="Model \"A\"",priority=""}} 24
 sglang:prompt_tokens_total{{is_streaming="true"}} 20
 sglang:prompt_tokens_total{{is_streaming="false"}} 40
 sglang:cached_tokens_total{{cache_source="host"}} 10
@@ -1205,6 +1205,53 @@ llamacpp:spec_decode_num_drafts_total 7
     assert_eq!(idle.generated_total, Some(160.0));
     assert_eq!(idle.generation_tps, None);
     assert_eq!(idle.spec_acceptance_pct, None);
+}
+
+#[test]
+fn sglang_decode_uses_only_complete_rates_for_active_ranks() {
+    let backend = spawn_backend(|path, n| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+
+        let (rank_zero_rate, rank_one_running, rank_one_rate) = [
+            (25, Some(1), Some(80)),
+            (25, Some(0), Some(80)),
+            (25, None, Some(80)),
+            (25, Some(1), None),
+            (0, Some(0), None),
+        ][n];
+        let mut body = format!(
+            r#"sglang:num_running_reqs{{model_name="model",dp_rank="0",priority=""}} 1
+sglang:num_running_reqs{{dp_rank="0",priority="1",model_name="model"}} 1
+sglang:gen_throughput{{dp_rank="0",model_name="model"}} {rank_zero_rate}
+"#
+        );
+        if let Some(running) = rank_one_running {
+            body.push_str(&format!(
+                "sglang:num_running_reqs{{dp_rank=\"1\",model_name=\"model\"}} {running}\n"
+            ));
+        }
+        if let Some(rate) = rank_one_rate {
+            body.push_str(&format!(
+                "sglang:gen_throughput{{model_name=\"model\",dp_rank=\"1\"}} {rate}\n"
+            ));
+        }
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+
+    for (running, decode_tps) in [
+        (2.0, Some(105.0)),
+        (1.0, Some(25.0)),
+        (1.0, None),
+        (2.0, None),
+        (1.0, Some(0.0)),
+    ] {
+        let sample = monitor.sample();
+        assert_eq!(sample.active_requests, Some(running));
+        assert_eq!(sample.generation_tps, decode_tps);
+    }
 }
 
 #[test]

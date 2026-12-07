@@ -368,9 +368,7 @@ impl LlamaMonitor {
             stats.spec_enabled |= sglang.spec_enabled;
             // Completed-request totals are reported separately from live rates.
             stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
-            stats.generation_tps = sglang
-                .decode_tps
-                .filter(|_| stats.active_requests.is_some_and(|active| active > 0.0));
+            stats.generation_tps = sglang.decode_tps;
         }
 
         self.previous_vllm = match (parsed.vllm, metrics_received_at) {
