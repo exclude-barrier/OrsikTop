@@ -208,6 +208,25 @@ Top-level flags (`--gpu`, `--gpu-index`) come **before** the `diag` subcommand
 `--gpu`/`--gpu-index` without a subcommand launches the TUI; add `diag` for a
 protocollable, non-interactive sample.
 
+For the NVIDIA process VRAM check, use a host with an active CUDA workload.
+Compare the same PID in OrsikTop's process table and the driver's used memory
+report while the allocation is stable.
+
+```sh
+nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv
+cargo run --release --locked -- --server "$LLM_URL"
+```
+
+Record the GPU and driver version with the result. For a multi-GPU or MIG
+workload, record the devices on which each PID appears. Verify that a PID
+listed under both compute and graphics is counted once per placement.
+
+For SGLang and vLLM, point the same invocation at each running backend with
+Prometheus metrics enabled. Observe one active request and an idle sample.
+Record the backend version and compare the queue and token counters with its
+`/metrics` response. For vLLM, include a multi-engine run to verify the totals
+and rate recovery across an individual engine restart.
+
 ### 4. Per-priority procedure (run on the target hardware)
 
 For each priority, on a host that has the hardware:

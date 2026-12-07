@@ -76,7 +76,7 @@ pub(super) fn draw_llm(
                     label_span(" LAST SAMPLE "),
                     value_span(&llm_last_sample_text(state, llm), MUTED),
                 ]),
-                Line::from(vec![label_span(" UPTIME      "), value_span("—", MUTED)]),
+                Line::from(vec![label_span(" LINK AGE   "), value_span("—", MUTED)]),
             ]),
             inner,
         );
@@ -134,7 +134,9 @@ pub(super) fn draw_llm(
     } else {
         unavailable_meter_line("CTX", context_bar, context_suffix)
     };
-    let slots = if llm.slots_available {
+    let slots = if llm.slots_available && llm.unknown_slots > 0 {
+        format!("—/{}", llm.slot_count)
+    } else if llm.slots_available {
         format!("{}/{}", llm.busy_slots, llm.slot_count)
     } else if llm.props_slot_count > 0 {
         format!("—/{}", llm.props_slot_count)
@@ -154,10 +156,26 @@ pub(super) fn draw_llm(
     } else {
         ("MTP OFF".to_string(), MUTED)
     };
-    let (acc, acc_color) = match llm.spec_acceptance_pct {
-        Some(value) => (format!("{value:.0}%"), ORK_GREEN),
-        None => ("—".to_string(), MUTED),
+    let (acc_label, acceptance_text) =
+        if llm.backend == crate::domain::ServerBackend::Sglang && llm.spec_enabled {
+            (
+                "ACC (BATCH) ",
+                llm.spec_batch_acceptance_pct
+                    .filter(|_| !llm.reconnecting)
+                    .map(|value| format!("{value:.1}%")),
+            )
+        } else {
+            (
+                "ACC ",
+                llm.spec_acceptance_pct.map(|value| format!("{value:.0}%")),
+            )
+        };
+    let acc_color = if acceptance_text.is_some() {
+        ORK_GREEN
+    } else {
+        MUTED
     };
+    let acc = acceptance_text.as_deref().unwrap_or("—");
     let (phase, phase_color) = llm_phase(llm);
 
     let live_pp = llm.prompt_tps.map_or_else(
@@ -197,16 +215,6 @@ pub(super) fn draw_llm(
         .and_then(|(draft, accepted)| {
             (draft > 0.0).then_some((accepted / draft * 100.0).clamp(0.0, 100.0))
         });
-    let req = match (llm.active_requests, llm.deferred_requests) {
-        (Some(active), Some(deferred)) => format!("{active:.0}/{deferred:.0}"),
-        _ => "—".to_string(),
-    };
-    let req_color = if llm.active_requests.is_some() && llm.deferred_requests.is_some() {
-        WHITE
-    } else {
-        MUTED
-    };
-
     // Held (reconnecting) rates are not current activity: never highlight
     // them as live.
     let fresh = !llm.reconnecting;
@@ -219,42 +227,40 @@ pub(super) fn draw_llm(
     };
 
     let metric_width = ((inner.width as usize).saturating_sub(12) / 2).clamp(16, 30);
-    let mut state_line = vec![
-        label_span(" SLOTS      "),
-        value_span(&slots, WHITE),
-        llm_sep(),
-        label_span("REQ "),
-        value_span(&req, req_color),
-        llm_sep(),
-        value_span(&mtp, mtp_color),
-        llm_sep(),
-        label_span("ACC "),
-        value_span(&acc, acc_color),
-    ];
-    if inner.width >= 82 {
-        state_line.push(llm_sep());
-        state_line.push(label_span("CACHE "));
-        state_line.push(value_span(&cache, cache_color));
+    let mut state_line = Line::from(vec![label_span(" SLOTS      "), value_span(&slots, WHITE)]);
+    let mut append = |label: &'static str, value: &str, color| {
+        let separator = llm_sep();
+        let label = label_span(label);
+        let value = value_span(value, color);
+        if state_line.width() + separator.width() + label.width() + value.width()
+            <= inner.width as usize
+        {
+            state_line.spans.extend([separator, label, value]);
+            true
+        } else {
+            false
+        }
+    };
+    for (label, count) in [
+        ("RUN ", llm.active_requests),
+        ("WAIT ", llm.deferred_requests),
+    ] {
+        match count {
+            Some(count) => append(label, &format!("{count:.0}"), WHITE),
+            None => append(label, "—", MUTED),
+        };
     }
-    if inner.width < 66 {
-        state_line = vec![
-            label_span(" SLOTS      "),
-            value_span(&slots, WHITE),
-            Span::raw("  "),
-            value_span(&mtp, mtp_color),
-        ];
+    append("", &mtp, mtp_color);
+    let acceptance_in_state = append(acc_label, acc, acc_color);
+    if inner.width >= 82 {
+        append("CACHE ", &cache, cache_color);
     }
     if inner.width >= 103 {
-        state_line.push(llm_sep());
-        state_line.push(label_span("GPU "));
-        // The selected server's verified local GPU association: its stable key
-        // (BDF/UUID) when a single device matched, a `+N` suffix when several
-        // are attributed, otherwise "—" (not determined — distinct from
-        // CPU-only or 0% utilization).
+        // The selected server's verified local GPU association.
         match gpu_attribution_label(gpu_map) {
-            Some(label) => state_line.push(value_span(&label, WHITE)),
-            None => state_line.push(value_span("—", MUTED)),
-        }
+            Some(label) => append("GPU ", &label, WHITE),
+            None => append("GPU ", "—", MUTED),
+        };
     }
 
     let total_line = vec![
@@ -307,14 +313,25 @@ pub(super) fn draw_llm(
             label_span(" LINK       "),
             value_span(llm_link_status(state, llm).0, llm_link_status(state, llm).1),
             llm_sep(),
-            label_span("UPTIME "),
-            value_span(&llm_uptime_text(state), MUTED),
+            label_span("LINK AGE "),
+            value_span(&llm_link_age_text(state), MUTED),
             llm_sep(),
             label_span("SAMPLE "),
             value_span(&llm_last_sample_text(state, llm), MUTED),
         ]),
         Line::from(hero),
-        Line::from(state_line),
+        state_line,
+    ];
+    // Keep the context row visible when the panel has room for only the
+    // eight core rows.
+    if inner.height >= 9 {
+        lines.push(Line::from(vec![
+            label_span("            "),
+            llm_metric_cell("PROMPT", metric_width, MUTED, true),
+            llm_metric_cell("GENERATED", metric_width, MUTED, true),
+        ]));
+    }
+    lines.extend([
         Line::from(vec![
             label_span(" AVG (LIFE) "),
             llm_metric_cell(
@@ -343,7 +360,14 @@ pub(super) fn draw_llm(
         ]),
         Line::from(total_line),
         context_line,
-    ];
+    ]);
+
+    if llm.spec_batch_acceptance_pct.is_some() && !acceptance_in_state && !llm.reconnecting {
+        lines.push(Line::from(vec![
+            label_span(" ACC (BATCH) "),
+            value_span(acc, acc_color),
+        ]));
+    }
 
     // Compact per-slot context overview, directly below the CTX row it
     // supplements. Multi-slot servers only; on narrow widths the whole row is
@@ -542,7 +566,9 @@ pub(super) fn draw_llm_metrics_unavailable(
     } else {
         unavailable_meter_line("CTX", context_bar, context_suffix)
     };
-    let slots = if llm.slots_available {
+    let slots = if llm.slots_available && llm.unknown_slots > 0 {
+        format!("—/{}", llm.slot_count)
+    } else if llm.slots_available {
         format!("{}/{}", llm.busy_slots, llm.slot_count)
     } else if llm.props_slot_count > 0 {
         format!("—/{}", llm.props_slot_count)
@@ -563,8 +589,8 @@ pub(super) fn draw_llm_metrics_unavailable(
             label_span(" LINK       "),
             value_span(link, link_color),
             llm_sep(),
-            label_span("UPTIME "),
-            value_span(&llm_uptime_text(state), MUTED),
+            label_span("LINK AGE "),
+            value_span(&llm_link_age_text(state), MUTED),
             llm_sep(),
             label_span("SAMPLE "),
             value_span(&llm_last_sample_text(state, llm), MUTED),
@@ -635,7 +661,7 @@ pub(super) fn llm_last_sample_text(state: &UiState, llm: &LlmStats) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
-pub(super) fn llm_uptime_text(state: &UiState) -> String {
+pub(super) fn llm_link_age_text(state: &UiState) -> String {
     state
         .llm_history
         .connected_since

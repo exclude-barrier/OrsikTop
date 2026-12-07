@@ -40,9 +40,7 @@ pub struct ProcessStats {
     /// Together with `pid` it forms a robust [`ProcessIdentity`] that
     /// survives kernel PID reuse.
     pub start_time: u64,
-    /// Per-device GPU usage from DRM fdinfo (S8). One entry per PCI BDF the
-    /// process has an open render node for; empty when the process holds no
-    /// DRM fd (explicit, never faked).
+    /// Per-device GPU usage from DRM fdinfo and NVML, keyed by PCI BDF.
     pub gpu: Vec<DrmProcessGpu>,
 }
 
@@ -54,10 +52,19 @@ impl ProcessStats {
             start_time: self.start_time,
         }
     }
-    /// Total GPU-resident memory across all devices this process holds a
-    /// render node for (S8). Zero when it holds none.
+    /// GPU memory across observed devices, preferring NVML for NVIDIA devices.
     pub fn gpu_bytes(&self) -> u64 {
-        self.gpu.iter().map(|g| g.resident_bytes).sum()
+        self.gpu.iter().fold(0u64, |total, gpu| {
+            total.saturating_add(gpu.nvml_used_bytes.unwrap_or(gpu.resident_bytes))
+        })
+    }
+
+    /// Observed memory from the driver's explicit per-process VRAM readings.
+    pub fn vram_bytes(&self) -> Option<u64> {
+        self.gpu
+            .iter()
+            .filter_map(|gpu| gpu.nvml_used_bytes)
+            .reduce(u64::saturating_add)
     }
 }
 
@@ -474,6 +481,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_gpu_memory_uses_one_reading_per_device() {
+        let process = ProcessStats {
+            gpu: vec![
+                DrmProcessGpu {
+                    resident_bytes: 10,
+                    nvml_used_bytes: Some(12),
+                    ..Default::default()
+                },
+                DrmProcessGpu {
+                    resident_bytes: 4,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(process.gpu_bytes(), 16);
+    }
+
+    #[test]
     fn device_id_prefers_bdf_over_uuid() {
         let id = DeviceId::new(Some("0000:01:00.0".into()), Some("GPU-abc".into()));
         assert_eq!(id.key(), "0000:01:00.0");
@@ -785,7 +811,7 @@ pub struct SystemStats {
     pub memory_total_bytes: u64,
     pub swap_used_bytes: u64,
     pub swap_total_bytes: u64,
-    pub processes: Vec<ProcessStats>,
+    pub processes: std::sync::Arc<[ProcessStats]>,
 }
 
 /// Coherent per-cycle snapshot published by the fast worker.
@@ -857,6 +883,10 @@ pub enum ServerBackend {
     LlamaCpp,
     /// Strata: a recognised JSON telemetry object / reported live phase.
     Strata,
+    /// SGLang: a Prometheus exposition carrying the `sglang:` namespace.
+    Sglang,
+    /// vLLM: recognised V1 Prometheus metrics.
+    Vllm,
 }
 
 impl ServerBackend {
@@ -866,6 +896,8 @@ impl ServerBackend {
             ServerBackend::Unknown => "—",
             ServerBackend::LlamaCpp => "llama.cpp",
             ServerBackend::Strata => "Strata",
+            ServerBackend::Sglang => "SGLang",
+            ServerBackend::Vllm => "vLLM",
         }
     }
 }
@@ -917,13 +949,12 @@ pub struct ServerSummary {
     pub sample_interval_ms: Option<f64>,
     /// Backend inferred from already-collected per-server telemetry.
     pub backend: ServerBackend,
-    /// True when the server's `/slots` endpoint answered with a valid array in
-    /// this sample. Only then are [`Self::slot_count`] and
-    /// [`Self::busy_slots`] real; otherwise the slot count is unknown and must
-    /// render as unavailable (`—`), never a fabricated `0`.
+    /// True when the server supplied a slot array and its total size.
     pub slots_available: bool,
     pub slot_count: u64,
     pub busy_slots: u64,
+    /// Slots that omit a usable processing state, making the busy count partial.
+    pub unknown_slots: u64,
     /// Total slots reported by `/props`, shown as `—/N` while `/slots` is
     /// unavailable so a known capacity is not lost. `0` means unknown.
     pub props_slot_count: u64,

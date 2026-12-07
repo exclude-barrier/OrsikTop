@@ -35,6 +35,7 @@ pub(super) struct ProcessGroup<'a> {
     pub(super) cpu_pct: f64,
     pub(super) memory_bytes: u64,
     pub(super) gpu_bytes: u64,
+    pub(super) vram_bytes: Option<u64>,
     pub(super) threads: Option<usize>,
     pub(super) min_pid: u32,
 }
@@ -51,6 +52,7 @@ pub(super) enum ProcessDisplayRow<'a> {
         cpu_pct: f64,
         memory_bytes: u64,
         gpu_bytes: u64,
+        vram_bytes: Option<u64>,
         threads: Option<usize>,
         expanded: bool,
     },

@@ -43,6 +43,8 @@ impl LlamaMonitor {
             client,
             base: server.trim_end_matches('/').to_string(),
             previous_metrics: PreviousMetricCounters::default(),
+            previous_vllm: None,
+            sglang_prefill: std::collections::VecDeque::new(),
             previous_slots: PreviousSlotCounters::default(),
             props: CachedProps::default(),
             last_spec_acceptance_pct: None,
@@ -63,35 +65,40 @@ impl LlamaMonitor {
         // instead of the sum of the three. /props is amortized to the 30 s
         // refresh window; when it is due it runs alongside the other two.
         let fetch_props = self.props_needs_refresh();
-        let (props_result, metrics_result, slots_result) = thread::scope(|scope| {
-            let client = &self.client;
-            let base = &self.base;
-            let props_handle = if fetch_props {
-                Some(scope.spawn(move || fetch_json(client, endpoint_url(base, "props"))))
-            } else {
-                None
-            };
-            let metrics_handle =
-                scope.spawn(move || fetch_raw(client, endpoint_url(base, "metrics")));
-            let slots_handle = scope.spawn(move || fetch_json(client, endpoint_url(base, "slots")));
+        let (props_result, metrics_result, (slots_result, slots_received_at)) =
+            thread::scope(|scope| {
+                let client = &self.client;
+                let base = &self.base;
+                let props_handle = if fetch_props {
+                    Some(scope.spawn(move || fetch_json(client, endpoint_url(base, "props")).0))
+                } else {
+                    None
+                };
+                let metrics_handle =
+                    scope.spawn(move || fetch_raw(client, endpoint_url(base, "metrics")));
+                let slots_handle =
+                    scope.spawn(move || fetch_json(client, endpoint_url(base, "slots")));
 
-            (
-                props_handle.map(|handle| {
+                (
+                    props_handle.map(|handle| {
+                        join_or(
+                            handle,
+                            JsonOutcome::Unreachable("props fetch task panicked".to_string()),
+                        )
+                    }),
                     join_or(
-                        handle,
-                        JsonOutcome::Unreachable("props fetch task panicked".to_string()),
-                    )
-                }),
-                join_or(
-                    metrics_handle,
-                    MetricsOutcome::Unreachable("metrics fetch task panicked".to_string()),
-                ),
-                join_or(
-                    slots_handle,
-                    JsonOutcome::Unreachable("slots fetch task panicked".to_string()),
-                ),
-            )
-        });
+                        metrics_handle,
+                        MetricsOutcome::Unreachable("metrics fetch task panicked".to_string()),
+                    ),
+                    join_or(
+                        slots_handle,
+                        (
+                            JsonOutcome::Unreachable("slots fetch task panicked".to_string()),
+                            None,
+                        ),
+                    ),
+                )
+            });
 
         if let Some(props_result) = props_result {
             self.apply_props_result(props_result);
@@ -113,23 +120,23 @@ impl LlamaMonitor {
         // failing server must not hide a healthy /slots response. The metrics
         // outcome decides only whether the metric-derived fields are
         // available; /slots is applied below regardless.
-        let metrics_text = match metrics_result {
-            MetricsOutcome::Ok(text) => Some(text),
+        let (metrics_text, metrics_received_at) = match metrics_result {
+            MetricsOutcome::Ok(text, at) => (Some(text), Some(at)),
             MetricsOutcome::Http(status) => {
                 stats.error = if status == StatusCode::NOT_IMPLEMENTED {
                     "/metrics disabled; start llama.cpp with --metrics".to_string()
                 } else {
                     format!("/metrics returned HTTP {status}")
                 };
-                None
+                (None, None)
             }
             MetricsOutcome::Body(err) => {
                 stats.error = format!("metrics response error: {err}");
-                None
+                (None, None)
             }
             MetricsOutcome::Unreachable(err) => {
                 stats.error = format!("cannot reach llama.cpp: {err}");
-                None
+                (None, None)
             }
         };
         // A 2xx body carries metric data only when it parses to samples, or is
@@ -145,6 +152,8 @@ impl LlamaMonitor {
                 strata_since: None,
                 strata_live: None,
                 strata_capacity: None,
+                sglang: None,
+                vllm: None,
                 json: false,
             });
         let metrics = parsed.samples;
@@ -153,6 +162,7 @@ impl LlamaMonitor {
             // A recognised Strata endpoint is available even when a particular
             // sample exposes no counters: the fields stay `—`, not fabricated.
             Some(MetricsFormat::Strata) => true,
+            Some(MetricsFormat::Sglang | MetricsFormat::Vllm) => true,
             Some(MetricsFormat::Prometheus) => metrics_text.is_some() && !metrics.is_empty(),
             None => false,
         };
@@ -280,14 +290,20 @@ impl LlamaMonitor {
             && parsed.strata_since != self.last_strata_since;
         if format_changed || since_changed {
             self.previous_metrics = PreviousMetricCounters::default();
+            self.sglang_prefill.clear();
+            if format_changed {
+                self.last_spec_acceptance_pct = None;
+                self.last_spec_acceptance_at = None;
+            }
         }
         self.last_metrics_format = parsed.format;
         if parsed.format == Some(MetricsFormat::Strata) {
             self.last_strata_since = parsed.strata_since;
         }
 
-        let metric_live = if stats.metrics_available {
-            self.update_metric_counters(&mut stats)
+        let metric_live = if let Some(at) = metrics_received_at.filter(|_| stats.metrics_available)
+        {
+            self.update_metric_counters(&mut stats, at)
         } else {
             // No /metrics: leave the metric-derived throughput unavailable
             // rather than deriving it from zeroed counters, and drop the
@@ -296,18 +312,18 @@ impl LlamaMonitor {
             self.previous_metrics = PreviousMetricCounters::default();
             (None, None)
         };
-        match slots_outcome {
-            Some(slots) => {
+        match (slots_outcome, slots_received_at) {
+            (Some(slots), Some(at)) => {
                 // A formally successful /slots array is not enough: if its
                 // entries cannot be paired by a verified identity, the
                 // aggregated /metrics counters are used instead of fabricating
                 // per-slot deltas. A dimension the slot path cannot derive falls
                 // back to the aggregate counter for that dimension only.
-                let slot_live = self.update_live_slot_throughput(slots);
+                let slot_live = self.update_live_slot_throughput(slots, at);
                 (stats.prompt_tps, stats.generation_tps) =
                     choose_live_throughput(slot_live, metric_live);
             }
-            None => {
+            _ => {
                 (stats.prompt_tps, stats.generation_tps) =
                     choose_live_throughput((None, None), metric_live);
                 self.previous_slots = PreviousSlotCounters::default();
@@ -337,6 +353,42 @@ impl LlamaMonitor {
             }
         }
 
+        if let (Some(sglang), Some(at)) = (parsed.sglang, metrics_received_at) {
+            if stats.context_size == 0 {
+                stats.context_size = sglang.context_capacity.unwrap_or_default();
+            }
+            if stats.model.is_empty() {
+                if let Some(model) = sglang.model {
+                    stats.model = crate::redact::sanitize_display_text(
+                        &model,
+                        super::MAX_MODEL_DISPLAY_CHARS,
+                    );
+                }
+            }
+            stats.spec_enabled |= sglang.spec_enabled;
+            stats.spec_batch_acceptance_pct = sglang.spec_batch_acceptance_pct;
+            // Completed-request totals are reported separately from live rates.
+            stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
+            stats.generation_tps = sglang.decode_tps;
+        }
+
+        self.previous_vllm = match (parsed.vllm, metrics_received_at) {
+            (Some(vllm), Some(at)) => {
+                if stats.model.is_empty() {
+                    if let Some(model) = vllm.model.as_deref() {
+                        stats.model = crate::redact::sanitize_display_text(
+                            model,
+                            super::MAX_MODEL_DISPLAY_CHARS,
+                        );
+                    }
+                }
+                (stats.prompt_tps, stats.generation_tps) =
+                    vllm.live_rates(at, self.previous_vllm.as_ref());
+                Some((at, vllm))
+            }
+            _ => None,
+        };
+
         if stats.model.is_empty() {
             stats.model = UNKNOWN_MODEL_LABEL.to_string();
         }
@@ -350,6 +402,47 @@ impl LlamaMonitor {
         sanitize_error_text(&mut stats);
 
         stats
+    }
+
+    pub(super) fn sglang_prefill_rate(
+        &mut self,
+        counters: crate::sglang::PrefillCounters,
+        now: Instant,
+    ) -> Option<f64> {
+        let history = &mut self.sglang_prefill;
+        if counters.is_empty() {
+            history.clear();
+            return None;
+        }
+        if history.back().is_some_and(|(_, previous)| {
+            counters.len() != previous.len()
+                || counters
+                    .iter()
+                    .any(|(series, value)| previous.get(series).is_none_or(|old| value < old))
+        }) {
+            history.clear();
+        }
+        // Keep the sample immediately before the window, including when
+        // the polling interval itself is longer than five seconds.
+        let window = Duration::from_secs(5);
+        while history
+            .get(1)
+            .is_some_and(|(at, _)| now.duration_since(*at) >= window)
+        {
+            history.pop_front();
+        }
+        let rate = history.front().and_then(|(at, previous)| {
+            let seconds = now.duration_since(*at).as_secs_f64();
+            let delta = counters
+                .iter()
+                .map(|(series, value)| value - previous[series])
+                .sum::<f64>();
+            (seconds > 0.0 && delta.is_finite())
+                .then(|| delta / seconds)
+                .filter(|rate| rate.is_finite())
+        });
+        history.push_back((now, counters));
+        rate
     }
 
     pub(crate) fn props_needs_refresh(&self) -> bool {
@@ -382,7 +475,16 @@ impl LlamaMonitor {
     pub(crate) fn apply_props_result(&mut self, outcome: JsonOutcome) {
         let props = match outcome {
             JsonOutcome::Ok(props) => props,
-            // A failed /props refresh must not extend the 30 s window: the
+            JsonOutcome::Http(
+                StatusCode::NOT_FOUND
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::NOT_IMPLEMENTED,
+            ) => {
+                self.props_dirty = false;
+                self.props.last_refresh = Some(Instant::now());
+                return;
+            }
+            // A transient /props failure must not extend the 30 s window: the
             // next sample retries while the cached props keep being shown.
             JsonOutcome::Http(..) | JsonOutcome::Unreachable(..) | JsonOutcome::Invalid(..) => {
                 self.props_dirty = true;
@@ -447,8 +549,8 @@ impl LlamaMonitor {
     pub(crate) fn update_metric_counters(
         &mut self,
         stats: &mut LlmStats,
+        now: Instant,
     ) -> (Option<f64>, Option<f64>) {
-        let now = Instant::now();
         let mut live = (None, None);
 
         if let Some(previous_at) = self.previous_metrics.at {
@@ -517,8 +619,8 @@ impl LlamaMonitor {
     fn update_live_slot_throughput(
         &mut self,
         slots: Vec<SlotCounter>,
+        now: Instant,
     ) -> (Option<f64>, Option<f64>) {
-        let now = Instant::now();
         let live = match self.previous_slots.at {
             Some(previous_at) => {
                 let seconds = now.saturating_duration_since(previous_at).as_secs_f64();

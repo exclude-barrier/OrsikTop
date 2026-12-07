@@ -4,6 +4,36 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Monitor vLLM V1 request activity and token rates from per-engine Prometheus metrics.
+
+- Monitor explicitly configured SGLang endpoints through their Prometheus metrics.
+
+- Show NVIDIA per-process VRAM from NVML when the driver reports it.
+
+### Changed
+
+- Pair single-slot samples without allocating a lookup table.
+
+- Pair slot samples in linear time and share process lists across snapshots.
+- Retry unsupported inference metadata endpoints on the normal refresh interval.
+- Show a gap when telemetry is missing from a history sample.
+
+### Fixed
+
+- Reset the SGLang prefill baseline when an individual metric series resets or the series set changes.
+
+- Measure live LLM throughput using the receive time of each metrics or slots response.
+- Preserve unknown slot activity and fall back to server counters when slot throughput is incomplete.
+- Parse quoted Prometheus labels with spaces and escaped delimiters.
+- Resolve Strata metric aliases within their canonical top-level group.
+
+### Security
+
+- Update the locked versions of `serde_json`, `url`, `rustix` and `quinn-udp`.
+- Replace the yanked `pin-project-lite` version.
+
 ## [0.4.5] - 2026-11-09
 
 ### Added

@@ -1,10 +1,19 @@
 //! Process-table rendering and interaction tests (sort, groups, pins, search, clicks, keyboard).
+use super::super::processes::ProcessGpuColumns;
 use super::super::*;
 use super::render_dashboard;
 
 #[test]
 fn process_header_marks_only_the_active_sort_without_brackets() {
-    let line = process_header_wide(100, ProcessSortKey::Cpu, true);
+    let line = process_header_wide(
+        100,
+        ProcessSortKey::Cpu,
+        true,
+        ProcessGpuColumns {
+            gpu: true,
+            vram: false,
+        },
+    );
     let text: String = line
         .spans
         .iter()
@@ -22,10 +31,15 @@ fn process_group_count_moves_out_of_the_pid_cell() {
         12.0,
         1024,
         0,
+        None,
         Some(3),
         false,
         false,
         100,
+        ProcessGpuColumns {
+            gpu: true,
+            vram: false,
+        },
     );
     let text: String = line
         .spans
@@ -73,6 +87,7 @@ fn same_named_processes_are_grouped_with_aggregate_metrics() {
             cpu_pct,
             memory_bytes,
             gpu_bytes,
+            vram_bytes,
             threads,
             expanded,
         } => {
@@ -81,6 +96,7 @@ fn same_named_processes_are_grouped_with_aggregate_metrics() {
             assert_eq!(*cpu_pct, 200.0);
             assert_eq!(*memory_bytes, 5_000);
             assert_eq!(*gpu_bytes, 0);
+            assert_eq!(*vram_bytes, None);
             assert_eq!(*threads, Some(15));
             assert!(!expanded);
         }
@@ -564,5 +580,68 @@ fn group_click_test_state() -> UiState {
             targets: vec![ProcessRowTarget::Group("chromium".to_string())],
         }),
         ..Default::default()
+    }
+}
+
+#[test]
+fn process_table_shows_nvml_vram_next_to_ram_when_it_fits() {
+    let processes = [
+        ProcessStats {
+            pid: 1,
+            program: "sglang".to_string(),
+            memory_bytes: 256 * 1024 * 1024,
+            gpu: vec![crate::drm::DrmProcessGpu {
+                resident_bytes: 64 * 1024 * 1024,
+                nvml_used_bytes: Some(8 * 1024 * 1024),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ProcessStats {
+            pid: 2,
+            program: "drm-only".to_string(),
+            gpu: vec![crate::drm::DrmProcessGpu {
+                resident_bytes: 32 * 1024 * 1024,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ];
+    for (width, show_vram) in [(56, false), (76, true), (110, true)] {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_processes(frame, frame.area(), &processes, &mut UiState::default());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let header = row(1);
+        assert!(
+            header.split_whitespace().any(|label| label == "RAM"),
+            "{header}"
+        );
+        assert_eq!(header.contains("VRAM"), show_vram, "{header}");
+        let nvml_row = (2..5)
+            .map(row)
+            .find(|line| line.contains("sglang"))
+            .unwrap();
+        assert!(nvml_row.contains("256M"), "{nvml_row}");
+        assert_eq!(nvml_row.contains(" 8M"), show_vram, "{nvml_row}");
+        if show_vram {
+            let drm_row = (2..5)
+                .map(row)
+                .find(|line| line.contains("drm-only"))
+                .unwrap();
+            assert!(
+                drm_row.trim_end_matches('│').trim_end().ends_with('—'),
+                "{drm_row}"
+            );
+        }
     }
 }

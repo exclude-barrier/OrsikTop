@@ -287,10 +287,12 @@ pub(crate) fn extract_samples(value: &Value) -> Vec<MetricSample> {
         // Whether the canonical group exists at the top level. When it does,
         // the metric must be found inside it; a cache/live look-alike must not
         // stand in for a missing cumulative counter.
-        let group_present = canonical
-            .group
-            .is_some_and(|group| value.get(group).is_some());
-        if let Some(found) = resolve(&leaves, canonical.aliases, canonical.group, group_present) {
+        let group = canonical.group.filter(|group| {
+            value
+                .as_object()
+                .is_some_and(|map| map.keys().any(|key| normalize(key) == *group))
+        });
+        if let Some(found) = resolve(&leaves, canonical.aliases, group) {
             samples.push(MetricSample {
                 name: canonical.name.to_string(),
                 labels: None,
@@ -346,55 +348,20 @@ fn flatten(value: &Value, path: &mut Vec<String>, out: &mut Vec<Leaf>) {
 /// Resolve the first alias that matches any leaf. Alias order encodes priority,
 /// so the most canonical spelling wins.
 ///
-/// When a canonical group is given:
-/// - if the group exists at the top level (`group_present`), only a leaf inside
-///   it may match — a look-alike in another group is not a substitute, so an
-///   absent canonical counter stays absent;
-/// - only when the group is entirely absent (a schema without that grouping)
-///   does the match fall back to the shallowest leaf anywhere.
-///
-/// The shallowest path breaks ties so a direct `group.key` wins over a nested
-/// `group.sub.key`.
-fn resolve<'a>(
-    leaves: &'a [Leaf],
-    aliases: &[&str],
-    group: Option<&str>,
-    group_present: bool,
-) -> Option<&'a Leaf> {
-    for alias in aliases {
+/// An existing top-level canonical group restricts every alias lookup to
+/// that group. The shallowest matching path wins within each alias.
+fn resolve<'a>(leaves: &'a [Leaf], aliases: &[&str], group: Option<&str>) -> Option<&'a Leaf> {
+    aliases.iter().find_map(|alias| {
         let wanted = normalize(alias);
-        if wanted.is_empty() {
-            continue;
-        }
-        let mut matches: Vec<&Leaf> = leaves
+        leaves
             .iter()
-            .filter(|leaf| leaf_matches(leaf, &wanted))
-            .collect();
-        if matches.is_empty() {
-            continue;
-        }
-        if let Some(group) = group {
-            let group = normalize(group);
-            let mut in_group: Vec<&Leaf> = matches
-                .iter()
-                .copied()
-                .filter(|leaf| leaf.path.contains(&group))
-                .collect();
-            if !in_group.is_empty() {
-                in_group.sort_by_key(|leaf| leaf.path.len());
-                return Some(in_group[0]);
-            }
-            if group_present {
-                // The canonical group exists but does not carry this metric:
-                // treat it as absent rather than borrowing another group.
-                return None;
-            }
-            // Group absent from this schema: fall through to a flat match.
-        }
-        matches.sort_by_key(|leaf| leaf.path.len());
-        return Some(matches[0]);
-    }
-    None
+            .filter(|leaf| {
+                !wanted.is_empty()
+                    && group.is_none_or(|group| leaf.path.len() > 1 && leaf.path[0] == group)
+                    && leaf_matches(leaf, &wanted)
+            })
+            .min_by_key(|leaf| leaf.path.len())
+    })
 }
 
 /// A leaf matches when its own key or its last two joined path segments equal
@@ -578,6 +545,19 @@ mod tests {
             "totals": { "prompt_tokens": 500 },
             "conversation_cache": { "prompt_tokens": 3 },
             "live": { "queued": 1 }
+        });
+        assert_eq!(
+            value_of(&extract_samples(&value), "llamacpp:prompt_tokens_total"),
+            Some(500.0)
+        );
+    }
+
+    #[test]
+    fn tries_later_aliases_inside_the_top_level_group() {
+        let value = json!({
+            "totals": { "prefill_tokens": 500 },
+            "live": { "prompt_tokens": 7 },
+            "hardware": { "totals": { "prompt_tokens": 3 } }
         });
         assert_eq!(
             value_of(&extract_samples(&value), "llamacpp:prompt_tokens_total"),

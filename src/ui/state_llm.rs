@@ -40,15 +40,16 @@ impl UiState {
             None
         };
 
-        if let Some(utilization) = gpu.utilization {
-            push_history_at(&mut self.gpu_history, utilization, now);
-        }
-        if let Some(vram) = vram {
-            push_history_at(&mut self.vram_history, vram, now);
-        }
-        push_history_at(&mut self.cpu_history, system.cpu_usage, now);
-        if let Some(ram) = ram {
-            push_history_at(&mut self.ram_history, ram, now);
+        for (history, value) in [
+            (&mut self.gpu_history, gpu.utilization),
+            (&mut self.vram_history, vram),
+            (&mut self.cpu_history, Some(system.cpu_usage)),
+            (&mut self.ram_history, ram),
+        ] {
+            match value.filter(|value| value.is_finite()) {
+                Some(value) => push_history_at(history, value, now),
+                None => history::mark_history_gap(history, now),
+            }
         }
     }
 

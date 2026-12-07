@@ -1,4 +1,6 @@
 //! Extracted from the former monolithic `llama.rs`. Behavior-preserving split.
+use std::time::Instant;
+
 use reqwest::blocking::Client;
 use serde_json::Value;
 
@@ -51,7 +53,7 @@ pub(super) fn endpoint_is_loopback(endpoint: &str) -> bool {
     std::net::IpAddr::from_str(host).is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Fetches a raw text endpoint (currently only /metrics).
+/// Fetches a telemetry response and timestamps it when the body has arrived.
 pub(super) fn fetch_raw(client: &Client, url: String) -> MetricsOutcome {
     let response = match client.get(url).send() {
         Ok(response) => response,
@@ -64,7 +66,7 @@ pub(super) fn fetch_raw(client: &Client, url: String) -> MetricsOutcome {
         return MetricsOutcome::Http(status);
     }
     match read_body_limited(response, MAX_RESPONSE_BYTES) {
-        Ok(body) => MetricsOutcome::Ok(body),
+        Ok((body, received_at)) => MetricsOutcome::Ok(body, received_at),
         Err(err) => MetricsOutcome::Body(err),
     }
 }
@@ -75,35 +77,32 @@ pub(super) fn fetch_raw(client: &Client, url: String) -> MetricsOutcome {
 pub(super) fn read_body_limited(
     response: reqwest::blocking::Response,
     limit: u64,
-) -> Result<String, String> {
+) -> Result<(String, Instant), String> {
     use std::io::Read as _;
     let mut buffer = Vec::new();
     response
         .take(limit + 1)
         .read_to_end(&mut buffer)
         .map_err(|err| err.to_string())?;
+    let received_at = Instant::now();
     if buffer.len() as u64 > limit {
         return Err(format!("response body exceeded {limit} bytes"));
     }
-    String::from_utf8(buffer).map_err(|err| err.to_string())
+    let body = String::from_utf8(buffer).map_err(|err| err.to_string())?;
+    Ok((body, received_at))
 }
 
-/// Fetches a JSON endpoint (/props, /slots).
-pub(super) fn fetch_json(client: &Client, url: String) -> JsonOutcome {
-    let response = match client.get(url).send() {
-        Ok(response) => response,
-        Err(err) => return JsonOutcome::Unreachable(crate::redact::describe_reqwest_error(err)),
-    };
-    let status = response.status();
-    if !status.is_success() {
-        return JsonOutcome::Http(status);
-    }
-    match read_body_limited(response, MAX_RESPONSE_BYTES) {
-        Ok(body) => match serde_json::from_str::<Value>(&body) {
-            Ok(value) => JsonOutcome::Ok(value),
-            Err(err) => JsonOutcome::Invalid(err.to_string()),
+/// Fetches a JSON endpoint (/props, /slots), preserving the receive time
+/// across JSON parsing.
+pub(super) fn fetch_json(client: &Client, url: String) -> (JsonOutcome, Option<Instant>) {
+    match fetch_raw(client, url) {
+        MetricsOutcome::Ok(body, received_at) => match serde_json::from_str::<Value>(&body) {
+            Ok(value) => (JsonOutcome::Ok(value), Some(received_at)),
+            Err(err) => (JsonOutcome::Invalid(err.to_string()), None),
         },
-        Err(err) => JsonOutcome::Invalid(err),
+        MetricsOutcome::Unreachable(err) => (JsonOutcome::Unreachable(err), None),
+        MetricsOutcome::Http(status) => (JsonOutcome::Http(status), None),
+        MetricsOutcome::Body(err) => (JsonOutcome::Invalid(err), None),
     }
 }
 
@@ -153,7 +152,7 @@ mod tests {
     /// these tests), so mismatch diagnostics name the variant by hand.
     fn outcome_variant(outcome: &MetricsOutcome) -> &'static str {
         match outcome {
-            MetricsOutcome::Ok(_) => "Ok",
+            MetricsOutcome::Ok(..) => "Ok",
             MetricsOutcome::Http(_) => "Http",
             MetricsOutcome::Body(_) => "Body",
             MetricsOutcome::Unreachable(_) => "Unreachable",
@@ -232,7 +231,7 @@ mod tests {
         let port = serve_200(body);
         let outcome = fetch_raw(&test_client(), format!("http://127.0.0.1:{port}/metrics"));
         match outcome {
-            MetricsOutcome::Ok(text) => assert_eq!(text, body),
+            MetricsOutcome::Ok(text, _) => assert_eq!(text, body),
             other => panic!("expected Ok, got {}", outcome_variant(&other)),
         }
     }
@@ -289,7 +288,7 @@ mod tests {
             .get(format!("http://127.0.0.1:{port}/metrics"))
             .send()
             .expect("send request");
-        let text = read_body_limited(response, 64).expect("body within limit");
+        let (text, _) = read_body_limited(response, 64).expect("body within limit");
         assert_eq!(text, body);
     }
 

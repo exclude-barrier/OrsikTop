@@ -21,7 +21,7 @@ use crate::drm::DrmSamplerState;
 use crate::gpu::new_gpu_provider;
 use crate::gpu_map::{nvml_compute_gpus, process_render_gpus};
 use crate::llama::LlmStats;
-use crate::providers::nvidia::discover_mig_children;
+use crate::providers::nvidia::{discover_mig_children, sample_process_vram};
 use crate::system::RealSys;
 use nvml_wrapper::Nvml;
 
@@ -66,7 +66,7 @@ pub(super) fn spawn_fast_worker(
         // S8: baseline for DRM fdinfo engine-utilization deltas, keyed by
         // (process identity, BDF, engine). Pruned on the process cadence.
         let mut drm_state = DrmSamplerState::default();
-        let mut process_stats = Vec::<ProcessStats>::new();
+        let mut process_stats = Arc::<[ProcessStats]>::default();
         let mut previous_cpu_times = read_cpu_times();
         let mut cpu_topology: Option<CpuTopology> = None;
         // S12: slow-changing CPU sensors (temperature, power) sampled on their
@@ -129,8 +129,12 @@ pub(super) fn spawn_fast_worker(
                         true,
                         process_refresh_kind(),
                     );
-                    process_stats =
+                    let mut processes =
                         collect_process_stats(system, &mut process_cache, &mut drm_state);
+                    if let Some(nvml) = nvml_handle.as_ref() {
+                        sample_process_vram(nvml, &mut processes);
+                    }
+                    process_stats = processes.into();
                     last_process_refresh = Some(Instant::now());
 
                     // S16: recompute the server→GPU mapping on the process cadence.
