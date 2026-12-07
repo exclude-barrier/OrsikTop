@@ -17,8 +17,22 @@ pub(crate) struct SglangMetrics {
     pub spec_enabled: bool,
 }
 
-fn add(total: &mut Option<f64>, value: f64) {
-    *total = Some(total.unwrap_or_default() + value);
+#[derive(Default)]
+struct DecodeRank {
+    running: Option<f64>,
+    throughput: Option<f64>,
+}
+
+fn active_decode_tps(ranks: impl Iterator<Item = DecodeRank>) -> Option<f64> {
+    let mut total = None;
+    for rank in ranks {
+        // An idle rank may still export its last rate. Rates for active ranks
+        // need to be complete before they can represent the server total.
+        if rank.running? > 0.0 {
+            total = Some(total.unwrap_or(0.0) + rank.throughput?);
+        }
+    }
+    total.filter(|value| value.is_finite())
 }
 
 /// Detect SGLang using parsed samples and keep only its own telemetry. Request
@@ -32,6 +46,8 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut models = std::collections::BTreeSet::new();
     let mut capacities = std::collections::BTreeSet::new();
     let mut prefill_valid = true;
+    let mut decode_valid = true;
+    let mut decode_ranks = BTreeMap::<_, DecodeRank>::new();
     let mut canonical: Vec<MetricSample> = Vec::new();
     for sample in samples
         .iter()
@@ -46,23 +62,37 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             continue;
         }
         let name = match sample.name.as_str() {
-            "sglang:num_running_reqs" | "sglang:num_queue_reqs" => {
+            "sglang:num_running_reqs" | "sglang:gen_throughput" => {
+                let Some(mut series) = metric_series(sample) else {
+                    decode_valid = false;
+                    continue;
+                };
+                if series
+                    .iter()
+                    .any(|(label, value)| label == "priority" && !value.is_empty())
+                {
+                    continue;
+                }
+                // The aggregate may carry priority="" when scheduling by
+                // priority is enabled. It still belongs to the same rank.
+                series.retain(|(label, _)| label != "priority");
+                let rank = decode_ranks.entry(series).or_default();
+                if sample.name == "sglang:gen_throughput" {
+                    decode_valid &= rank.throughput.replace(sample.value).is_none();
+                    continue;
+                }
+                decode_valid &= rank.running.replace(sample.value).is_none();
+                "llamacpp:requests_processing"
+            }
+            "sglang:num_queue_reqs" => {
                 if metric_label(sample, "priority").is_some_and(|priority| !priority.is_empty()) {
                     continue;
                 }
-                if sample.name == "sglang:num_running_reqs" {
-                    "llamacpp:requests_processing"
-                } else {
-                    "llamacpp:requests_deferred"
-                }
+                "llamacpp:requests_deferred"
             }
             "sglang:prompt_tokens_total" => "llamacpp:prompt_tokens_total",
             "sglang:cached_tokens_total" => "llamacpp:prompt_tokens_cached_total",
             "sglang:generation_tokens_total" => "llamacpp:tokens_predicted_total",
-            "sglang:gen_throughput" => {
-                add(&mut sglang.decode_tps, sample.value);
-                continue;
-            }
             "sglang:prefill_effective_tokens_total" => {
                 if metric_label(sample, "mode").as_deref() == Some("input") {
                     if let Some(series) = metric_series(sample) {
@@ -112,7 +142,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     if !prefill_valid {
         sglang.prefill_tokens.clear();
     }
-    sglang.decode_tps = sglang.decode_tps.filter(|value| value.is_finite());
+    if decode_valid {
+        sglang.decode_tps = active_decode_tps(decode_ranks.into_values());
+    }
     canonical.retain(|sample| sample.value.is_finite());
     *samples = canonical;
     Some(sglang)
