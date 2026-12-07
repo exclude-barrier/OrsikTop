@@ -31,7 +31,7 @@ Wie in `docs/LIVE_VS_FIXTURE.md` / `docs/HARDWARE_SUPPORT.md`:
 
 ## 1. Erkannte Backends
 
-Es gibt genau zwei unterstützte Telemetrie-Backends; ein Backend wird **positiv
+Es gibt zwei automatisch erkannte Telemetrie-Backends; ein Backend wird **positiv
 erkannt**, nie angenommen. Die Erkennung liest den tatsächlichen
 `/metrics`-Antwortkörper.
 
