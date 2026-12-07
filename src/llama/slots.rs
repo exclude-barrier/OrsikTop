@@ -214,6 +214,22 @@ pub(super) fn slot_delta_tps(
     if previous.len() != current.len() {
         return unavailable;
     }
+    if let ([previous], [current]) = (previous, current) {
+        if current.slot_id.is_none()
+            || current.slot_id != previous.slot_id
+            || !task_ids_match(previous.task_id, current.task_id)
+        {
+            return unavailable;
+        }
+        let rate = |now: Option<u64>, before: Option<u64>| {
+            Some(now?.checked_sub(before?)? as f64 / seconds)
+        };
+        return (
+            rate(current.prompt_processed, previous.prompt_processed),
+            rate(current.decoded, previous.decoded),
+        );
+    }
+
     let mut previous_by_id = std::collections::HashMap::with_capacity(previous.len());
     for slot in previous {
         let Some(id) = slot.slot_id else {
