@@ -20,7 +20,7 @@ use crate::domain::{
     MIN_LLM_POLL_MS, MIN_REFRESH_MS,
 };
 use crate::drm::DrmSamplerState;
-use crate::gpu::new_gpu_provider;
+use crate::gpu::{new_gpu_provider, GpuFleet};
 use crate::gpu_map::{nvml_compute_gpus, process_render_gpus, wsl_cuda_gpu};
 use crate::llama::LlmStats;
 use crate::providers::nvidia::{discover_mig_children, init_nvml, sample_process_vram};
@@ -55,6 +55,8 @@ pub(super) fn spawn_fast_worker(
             .clone();
         let static_gpus = discover_gpus(&RealSys);
         let mut gpu = new_gpu_provider(current_selector.clone(), &static_gpus);
+        // Multi-GPU table: every GPU of the host (empty with fewer than two).
+        let mut fleet = GpuFleet::discover(&static_gpus);
         // sysinfo 0.40: `System::new()` is fallible (e.g. /proc unreadable).
         // Retry every cycle until it succeeds; while unavailable, the system
         // and process cadences are skipped and their last values stay
@@ -240,11 +242,14 @@ pub(super) fn spawn_fast_worker(
                 }
             }
 
+            let gpu_stats = gpu.sample();
+            let gpus = fleet.sample(&gpu_stats);
             let snapshot = FastSnapshot {
-                gpu: gpu.sample(),
+                gpu: gpu_stats,
                 system: system_stats.clone(),
                 gpu_map: gpu_map.clone(),
                 mapping_generation: server_generation,
+                gpus,
             };
 
             if !try_send_snapshot(&tx, snapshot, &drops) {

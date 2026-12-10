@@ -218,6 +218,11 @@ pub(crate) struct NvidiaGpuProvider {
     /// Slowly-changing properties (power limit, PCIe link parameters),
     /// refreshed at most once per second.
     slow: SlowProperties,
+    /// Overview mode for the multi-GPU table: only utilization, VRAM, power
+    /// and temperature are read. PCIe throughput (a blocking ~20 ms NVML
+    /// sample window per direction), clocks, encoder/decoder and throttle
+    /// reasons are skipped so N extra GPUs stay cheap on the fast cadence.
+    light: bool,
 }
 
 /// Slowly-changing NVML properties, refreshed at most once per second.
@@ -307,6 +312,15 @@ struct ResolvedSample<'nvml> {
 
 impl NvidiaGpuProvider {
     pub(crate) fn new(selector: GpuSelector) -> Self {
+        Self::build(selector, false)
+    }
+
+    /// A provider for one row of the multi-GPU table; see `light`.
+    pub(crate) fn new_light(selector: GpuSelector) -> Self {
+        Self::build(selector, true)
+    }
+
+    fn build(selector: GpuSelector, light: bool) -> Self {
         match init_nvml() {
             Ok(nvml) => {
                 let count = nvml.device_count().unwrap_or(0);
@@ -335,6 +349,7 @@ impl NvidiaGpuProvider {
                     mig_children,
                     name: None,
                     slow: SlowProperties::default(),
+                    light,
                 }
             }
             Err(err) => Self {
@@ -345,6 +360,7 @@ impl NvidiaGpuProvider {
                 mig_children: Vec::new(),
                 name: None,
                 slow: SlowProperties::default(),
+                light,
             },
         }
     }
@@ -458,6 +474,29 @@ impl GpuProvider for NvidiaGpuProvider {
 
         let utilization = device.utilization_rates().ok();
         let memory = device.memory_info().ok();
+        if self.light {
+            let mut stats = GpuStats {
+                available: true,
+                index,
+                device: device_id,
+                name,
+                utilization: utilization.as_ref().map(|v| v.gpu as f64),
+                memory_utilization: utilization.as_ref().map(|v| v.memory as f64),
+                memory_used_mib: memory.as_ref().map(|m| bytes_to_mib(m.used)),
+                memory_total_mib: memory.as_ref().map(|m| bytes_to_mib(m.total)),
+                temperature_c: device
+                    .temperature(TemperatureSensor::Gpu)
+                    .ok()
+                    .map(|v| v as f64),
+                power_w: device.power_usage().ok().map(|mw| mw as f64 / 1000.0),
+                power_limit_w: self.slow.power_limit_w,
+                pstate: "—".to_string(),
+                limit_reason: "—".to_string(),
+                ..Default::default()
+            };
+            sanitize(&mut stats);
+            return stats;
+        }
         let encoder = device.encoder_utilization().ok();
         let decoder = device.decoder_utilization().ok();
 

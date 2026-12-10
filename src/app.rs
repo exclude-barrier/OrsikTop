@@ -356,6 +356,7 @@ pub fn run(
                             &mut refresh_ms,
                             &refresh_shared,
                             &mut settings,
+                            &gpu_selector_shared,
                         )? =>
                 {
                     continue;
@@ -423,6 +424,7 @@ fn apply_fast_snapshot(
 ) {
     ui_state.clamp_process_selection(&next.system.processes);
     ui_state.push_sample(&next.gpu, &next.system);
+    ui_state.push_fleet(&next.gpus);
     snapshot.gpu = next.gpu;
     snapshot.system = next.system;
     if next.mapping_generation == current_mapping_generation {

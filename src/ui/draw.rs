@@ -9,6 +9,7 @@ use ratatui::{
     Frame,
 };
 
+use super::gpu_table::{draw_gpu_table, gpu_table_height};
 use super::widgets::{compact_rate, panel_block};
 use super::{
     button_span, compact_endpoint, draw_gpu, draw_help_popup, draw_history, draw_llm,
@@ -82,6 +83,7 @@ pub fn draw(
 ) {
     let area = frame.area();
     state.clear_process_interaction();
+    state.gpu_table_hits.clear();
 
     frame.render_widget(Block::default().style(Style::default().bg(BG_BLACK)), area);
 
@@ -113,7 +115,18 @@ pub fn draw(
     let llm_height = if llm.connected { 12 } else { 5 };
     let system_height = system_panel_height(system);
 
-    if let Some(rows) = inference_first_rows(area, llm_height, system_height, gpu, servers) {
+    let table_height = gpu_table_height(state.gpu_fleet.len());
+    let inference_rows =
+        inference_first_rows(area, llm_height, system_height, gpu, servers, table_height).or_else(
+            || {
+                // Too short for the table too: keep the inference-first
+                // layout and drop the table rather than the layout.
+                (table_height > 0)
+                    .then(|| inference_first_rows(area, llm_height, system_height, gpu, servers, 0))
+                    .flatten()
+            },
+        );
+    if let Some(rows) = inference_rows {
         draw_header(
             frame,
             rows[0],
@@ -126,10 +139,11 @@ pub fn draw(
             selected_server,
             overflow.len(),
         );
-        draw_inference_row(frame, rows[1], llm, state, gpu_map);
-        draw_hardware_row(frame, rows[2], gpu, gpu_map, system, llm, state);
-        draw_bottom_inference(frame, rows[3], state, &system.processes);
-        draw_footer(frame, rows[4], llm, gpu, state);
+        draw_fleet_table(frame, rows[1], gpu, gpu_map, state);
+        draw_inference_row(frame, rows[2], llm, state, gpu_map);
+        draw_hardware_row(frame, rows[3], gpu, gpu_map, system, llm, state);
+        draw_bottom_inference(frame, rows[4], state, &system.processes);
+        draw_footer(frame, rows[5], llm, gpu, state);
         draw_overlays(frame, area, servers, selected_server, overflow, state);
         return;
     }
@@ -138,12 +152,19 @@ pub fn draw(
     let header_height = header_rows(servers);
     let history_required = header_height + gpu_height + middle_height + 5 + BAR_ROWS;
     let show_history = area.height >= history_required;
+    // The GPU table only takes rows the history pane can spare.
+    let table_height = if area.height >= history_required + table_height {
+        table_height
+    } else {
+        0
+    };
 
     let rows = if show_history {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_height),
+                Constraint::Length(table_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(5),
@@ -155,6 +176,7 @@ pub fn draw(
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_height),
+                Constraint::Length(table_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(0),
@@ -175,15 +197,32 @@ pub fn draw(
         selected_server,
         overflow.len(),
     );
-    draw_gpu(frame, rows[1], gpu, gpu_map, Some(&state.gpu_history));
-    draw_llm_and_system(frame, rows[2], system, llm, state, gpu_map);
+    draw_fleet_table(frame, rows[1], gpu, gpu_map, state);
+    draw_gpu(frame, rows[2], gpu, gpu_map, Some(&state.gpu_history));
+    draw_llm_and_system(frame, rows[3], system, llm, state, gpu_map);
 
     if show_history {
-        draw_bottom(frame, rows[3], state, &system.processes);
+        draw_bottom(frame, rows[4], state, &system.processes);
     }
-    draw_footer(frame, rows[4], llm, gpu, state);
+    draw_footer(frame, rows[5], llm, gpu, state);
 
     draw_overlays(frame, area, servers, selected_server, overflow, state);
+}
+
+/// The multi-GPU table in `area` (a zero-height row when it is not shown),
+/// recording the clickable rows for the mouse handler.
+fn draw_fleet_table(
+    frame: &mut Frame,
+    area: Rect,
+    gpu: &GpuStats,
+    gpu_map: &GpuMapping,
+    state: &mut UiState,
+) {
+    if area.height == 0 {
+        return;
+    }
+    let hits = draw_gpu_table(frame, area, &state.gpu_fleet, gpu, gpu_map, state);
+    state.gpu_table_hits = hits;
 }
 
 /// Draw whichever modal overlay is open, on top of the dashboard (full or
@@ -489,12 +528,17 @@ fn inference_first_rows(
     system_height: u16,
     gpu: &GpuStats,
     servers: &[ServerSummary],
+    table_height: u16,
 ) -> Option<std::rc::Rc<[Rect]>> {
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
     let hardware_height = system_height.max(gpu_height + 3);
     let header_height = header_rows(servers);
-    let required =
-        header_height + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + BAR_ROWS;
+    let required = header_height
+        + table_height
+        + llm_height
+        + hardware_height
+        + INFERENCE_BOTTOM_MIN_HEIGHT
+        + BAR_ROWS;
     if area.width < INFERENCE_FIRST_MIN_WIDTH || area.height < required {
         return None;
     }
@@ -503,6 +547,7 @@ fn inference_first_rows(
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_height),
+                Constraint::Length(table_height),
                 Constraint::Length(llm_height),
                 Constraint::Length(hardware_height),
                 Constraint::Min(INFERENCE_BOTTOM_MIN_HEIGHT),

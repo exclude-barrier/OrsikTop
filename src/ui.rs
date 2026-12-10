@@ -30,6 +30,7 @@ use crate::{
 mod dialogs;
 mod draw;
 mod gpu_panel;
+mod gpu_table;
 mod history;
 mod llm;
 mod processes;
@@ -95,6 +96,8 @@ use widgets::{
 use widgets::{button_span, compact_endpoint, fit_cell, percent};
 
 #[cfg(test)]
+mod gpu_table_tests;
+#[cfg(test)]
 mod layout_regression_tests;
 #[cfg(test)]
 mod settings_redaction_tests;
@@ -135,6 +138,13 @@ const PROCESS_SELECTED_BG: Color = Color::Rgb(31, 42, 55);
 
 pub struct UiState {
     gpu_history: VecDeque<TimedSample>,
+    /// Latest sample of every GPU for the multi-GPU table (empty on
+    /// single-GPU hosts).
+    gpu_fleet: Vec<GpuStats>,
+    /// Utilization trend per GPU of the table, keyed by `DeviceId::key()`.
+    gpu_fleet_history: HashMap<String, VecDeque<TimedSample>>,
+    /// Clickable table rows from the last frame and the selector each pins.
+    gpu_table_hits: Vec<(Rect, GpuSelector)>,
     vram_history: VecDeque<TimedSample>,
     cpu_history: VecDeque<TimedSample>,
     ram_history: VecDeque<TimedSample>,
@@ -208,6 +218,9 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             gpu_history: VecDeque::with_capacity(600),
+            gpu_fleet: Vec::new(),
+            gpu_fleet_history: HashMap::new(),
+            gpu_table_hits: Vec::new(),
             vram_history: VecDeque::with_capacity(600),
             cpu_history: VecDeque::with_capacity(600),
             ram_history: VecDeque::with_capacity(600),

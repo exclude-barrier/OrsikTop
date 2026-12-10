@@ -829,6 +829,9 @@ pub struct FastSnapshot {
     /// overwrite the new state. `gpu`/`system` are applied regardless: they do
     /// not belong to the server session.
     pub mapping_generation: u64,
+    /// Every GPU of the host for the multi-GPU table, in discovery order.
+    /// Empty on single-GPU hosts, where the UI keeps the single GPU panel.
+    pub gpus: Vec<GpuStats>,
 }
 
 /// Coarse activity phase of a monitored server, derived from that server's own
