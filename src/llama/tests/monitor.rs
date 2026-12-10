@@ -1415,3 +1415,139 @@ fn busy_slot_between_decode_chunks_keeps_the_chunk_rate() {
         (Some(0.0), Some(0.0))
     );
 }
+
+fn decode_slot(task: Option<i64>, processing: bool, decoded: Option<u64>) -> SlotCounter {
+    SlotCounter {
+        slot_id: Some(0),
+        task_id: task,
+        processing: Some(processing),
+        prompt_processed: Some(0),
+        decoded,
+    }
+}
+
+#[test]
+fn completion_split_separates_finished_and_continuing_decode() {
+    use super::super::slots::{completion_split, CompletionSplit};
+    let busy = |id, task, decoded| SlotCounter {
+        slot_id: Some(id),
+        ..decode_slot(Some(task), true, Some(decoded))
+    };
+    let idle = |id| SlotCounter {
+        slot_id: Some(id),
+        ..decode_slot(None, false, None)
+    };
+
+    // llama.cpp resets n_decoded when the request ends (same task id).
+    assert_eq!(
+        completion_split(
+            &[decode_slot(Some(7), true, Some(520))],
+            &[decode_slot(Some(7), false, Some(0))]
+        ),
+        Some(CompletionSplit {
+            finished_before: 520,
+            continuing: 0
+        })
+    );
+    // A restarted idle slot reports no counters at all.
+    assert_eq!(
+        completion_split(&[busy(0, 7, 520)], &[idle(0)]),
+        Some(CompletionSplit {
+            finished_before: 520,
+            continuing: 0
+        })
+    );
+    // One slot finishes, one keeps decoding, one starts a new request.
+    assert_eq!(
+        completion_split(
+            &[busy(0, 7, 520), busy(1, 8, 100), idle(2)],
+            &[idle(0), busy(1, 8, 160), busy(2, 9, 12)]
+        ),
+        Some(CompletionSplit {
+            finished_before: 520,
+            continuing: 72
+        })
+    );
+    // A task switch on the same slot: old request finished, new one counts from 0.
+    assert_eq!(
+        completion_split(&[busy(0, 7, 520)], &[busy(0, 8, 5)]),
+        Some(CompletionSplit {
+            finished_before: 520,
+            continuing: 5
+        })
+    );
+    // Unpairable slots leave the plain aggregate fallback in place.
+    let anonymous = SlotCounter {
+        slot_id: None,
+        ..busy(0, 7, 1)
+    };
+    assert_eq!(completion_split(&[anonymous], &[idle(0)]), None);
+    assert_eq!(
+        completion_split(&[busy(0, 7, 1)], &[decode_slot(Some(7), true, None)]),
+        None
+    );
+}
+
+#[test]
+fn finished_request_is_not_reported_as_a_one_second_decode_burst() {
+    use super::super::slots::CompletionSplit;
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let finished = |before, continuing| {
+        Some((
+            CompletionSplit {
+                finished_before: before,
+                continuing,
+            },
+            1.0,
+        ))
+    };
+
+    // A 600-token request finished; the slots had already shown 520 of
+    // them live. Only the 80-token tail remains, not 600 tok/s.
+    monitor.generated_delta = Some((600.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(600.0), finished(520, 0), at(0)),
+        Some(80.0)
+    );
+    assert_eq!(monitor.finished_decode, None);
+
+    // Still-busy slots add their own progress to the tail.
+    monitor.generated_delta = Some((600.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(600.0), finished(520, 40), at(1000)),
+        Some(120.0)
+    );
+
+    // /slots saw the completion before /metrics did: nothing yet, and the
+    // late aggregate jump is absorbed on the next sample.
+    monitor.generated_delta = Some((0.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(0.0), finished(520, 0), at(2000)),
+        Some(0.0)
+    );
+    monitor.generated_delta = Some((600.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(600.0), None, at(3000)),
+        Some(80.0)
+    );
+    assert_eq!(monitor.finished_decode, None);
+
+    // A balance the counter never absorbs expires instead of hiding later
+    // completions of requests the slots never saw.
+    monitor.generated_delta = Some((0.0, 1.0));
+    monitor.reconcile_finished_decode(Some(0.0), finished(300, 0), at(4000));
+    monitor.generated_delta = Some((50.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(50.0), None, at(10_000)),
+        Some(50.0)
+    );
+
+    // Without a finished request the aggregate rate passes through.
+    monitor.generated_delta = Some((90.0, 1.0));
+    assert_eq!(
+        monitor.reconcile_finished_decode(Some(90.0), finished(0, 0), at(11_000)),
+        Some(90.0)
+    );
+}

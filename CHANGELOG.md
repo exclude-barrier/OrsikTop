@@ -7,6 +7,7 @@ All notable changes to OrsikTop will be documented here.
 ### Fixed
 
 - **Idle SGLang shows 0.0 tok/s decode.** With no running request on any scheduler rank the DECODE value now reads `0.0 tok/s` like llama.cpp instead of `—`. An idle rank still never reports its stale last rate.
+- **No decode burst when a llama.cpp request finishes.** llama.cpp adds a request's whole decode count to `tokens_predicted_total` only when it ends, while the slot counter resets. That sample used to put every token of the request into one second (a 100 tok/s stream showed 600 tok/s and the phase stayed `GENERATING` on an idle slot). Tokens the slots already showed live are now subtracted from the jump, so only the unseen tail is counted.
 
 ## [0.6.0] - 2026-12-10
 
