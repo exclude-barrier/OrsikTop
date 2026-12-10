@@ -31,11 +31,16 @@ struct SchedulerRank {
 fn active_decode_tps<'a>(ranks: impl Iterator<Item = &'a SchedulerRank>) -> Option<f64> {
     let mut total = None;
     for rank in ranks {
-        // An idle rank may still export its last rate. Rates for active ranks
-        // need to be complete before they can represent the server total.
-        if rank.running? > 0.0 {
-            total = Some(total.unwrap_or(0.0) + rank.throughput?);
-        }
+        // An idle rank may still export its last rate, so it counts as a
+        // measured zero rather than that stale gauge: an idle server shows
+        // 0.0 tok/s like llama.cpp, not `—`. Rates for active ranks need to be
+        // complete before they can represent the server total.
+        let rate = if rank.running? > 0.0 {
+            rank.throughput?
+        } else {
+            0.0
+        };
+        total = Some(total.unwrap_or(0.0) + rate);
     }
     total.filter(|value| value.is_finite())
 }

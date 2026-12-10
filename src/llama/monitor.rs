@@ -11,13 +11,14 @@ use serde_json::Value;
 
 use super::{
     apply_local_spec_fallback, apply_slots_json, average_over_seconds, choose_live_throughput,
-    classify_backend, counter_delta_opt, counter_rate, endpoint_is_loopback, endpoint_url,
-    fetch_json, fetch_raw, join_or, json_string, json_u64_path, local_speculative_process_config,
-    model_display_name, parse_metrics_body, pick_metric_opt, sanitize_error_text, slot_delta_tps,
-    speculative_config, CachedProps, JsonOutcome, LlamaMonitor, LlmStats, LocalSpeculativeConfig,
-    MetricsFormat, MetricsOutcome, ParsedMetrics, PreviousMetricCounters, PreviousSlotCounters,
-    SlotCounter, SpeculativeConfig, LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH,
-    SLOT_STALL_HOLD, SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
+    classify_backend, completion_split, counter_delta_opt, counter_rate, endpoint_is_loopback,
+    endpoint_url, fetch_json, fetch_raw, join_or, json_string, json_u64_path,
+    local_speculative_process_config, model_display_name, parse_metrics_body, pick_metric_opt,
+    sanitize_error_text, slot_delta_tps, speculative_config, CachedProps, JsonOutcome,
+    LlamaMonitor, LlmStats, LocalSpeculativeConfig, MetricsFormat, MetricsOutcome, ParsedMetrics,
+    PreviousMetricCounters, PreviousSlotCounters, SlotCounter, SpeculativeConfig,
+    LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH, SLOT_STALL_HOLD,
+    SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
 };
 
 impl LlamaMonitor {
@@ -46,6 +47,8 @@ impl LlamaMonitor {
             previous_vllm: None,
             sglang_prefill: std::collections::VecDeque::new(),
             previous_slots: PreviousSlotCounters::default(),
+            finished_decode: None,
+            generated_delta: None,
             props: CachedProps::default(),
             last_spec_acceptance_pct: None,
             last_spec_acceptance_at: None,
@@ -319,11 +322,21 @@ impl LlamaMonitor {
                 // aggregated /metrics counters are used instead of fabricating
                 // per-slot deltas. A dimension the slot path cannot derive falls
                 // back to the aggregate counter for that dimension only.
+                let split = self.previous_slots.at.and_then(|previous_at| {
+                    let seconds = at.saturating_duration_since(previous_at).as_secs_f64();
+                    completion_split(&self.previous_slots.slots, &slots)
+                        .map(|split| (split, seconds))
+                });
                 let slot_live = self.update_live_slot_throughput(slots, at);
+                let metric_live = (
+                    metric_live.0,
+                    self.reconcile_finished_decode(metric_live.1, split, at),
+                );
                 (stats.prompt_tps, stats.generation_tps) =
                     choose_live_throughput(slot_live, metric_live);
             }
             _ => {
+                self.finished_decode = None;
                 (stats.prompt_tps, stats.generation_tps) =
                     choose_live_throughput((None, None), metric_live);
                 self.previous_slots = PreviousSlotCounters::default();
@@ -554,10 +567,16 @@ impl LlamaMonitor {
         now: Instant,
     ) -> (Option<f64>, Option<f64>) {
         let mut live = (None, None);
+        self.generated_delta = None;
 
         if let Some(previous_at) = self.previous_metrics.at {
             let seconds = now.saturating_duration_since(previous_at).as_secs_f64();
             if seconds > 0.0 {
+                self.generated_delta = stats
+                    .generated_total
+                    .zip(self.previous_metrics.generated_total)
+                    .and_then(|(current, previous)| counter_delta_opt(current, previous))
+                    .map(|delta| (delta, seconds));
                 live.0 = counter_rate(
                     stats.prompt_total,
                     self.previous_metrics.prompt_total,
@@ -612,6 +631,55 @@ impl LlamaMonitor {
         self.previous_metrics.draft_total = stats.spec_draft_tokens;
         self.previous_metrics.accepted_total = stats.spec_accepted_tokens;
         live
+    }
+
+    /// The aggregate decode rate with finished requests reconciled.
+    ///
+    /// llama.cpp adds a request's whole decode count to
+    /// `tokens_predicted_total` only when the request finishes, while the
+    /// slot's own counter resets. On that sample the slot delta is
+    /// unavailable and the plain aggregate delta would put every token of the
+    /// request into one interval (a 100 tok/s stream read as 600 tok/s). The
+    /// tokens the slots already showed live are subtracted from the jump, so
+    /// only the unseen tail plus the progress of still-busy slots remains. A
+    /// jump that arrives a sample late (the two endpoints are read
+    /// separately) is absorbed by the carried balance, which expires after
+    /// `SLOT_STALL_HOLD` so a request the counter never absorbs cannot
+    /// suppress later rates.
+    pub(super) fn reconcile_finished_decode(
+        &mut self,
+        metric_rate: Option<f64>,
+        split: Option<(super::slots::CompletionSplit, f64)>,
+        now: Instant,
+    ) -> Option<f64> {
+        let carried = self
+            .finished_decode
+            .filter(|(at, _)| now.saturating_duration_since(*at) < SLOT_STALL_HOLD);
+        let finished = split.map_or(0, |(split, _)| split.finished_before) as f64;
+        let pending = carried.map_or(0.0, |(_, tokens)| tokens) + finished;
+        if pending <= 0.0 {
+            self.finished_decode = None;
+            return metric_rate;
+        }
+        let recorded_at = if finished > 0.0 {
+            now
+        } else {
+            carried.map_or(now, |(at, _)| at)
+        };
+        let Some((delta, metric_seconds)) = self.generated_delta else {
+            self.finished_decode = Some((recorded_at, pending));
+            return if finished > 0.0 { None } else { metric_rate };
+        };
+        let absorbed = delta.min(pending);
+        let tail = delta - absorbed;
+        let remaining = pending - absorbed;
+        self.finished_decode = (remaining > 0.0).then_some((recorded_at, remaining));
+        match split {
+            Some((split, seconds)) if finished > 0.0 && seconds > 0.0 => {
+                Some((tail + split.continuing as f64) / seconds)
+            }
+            _ => Some(tail / metric_seconds),
+        }
     }
 
     /// Update the slot-counter baseline and return the verified per-dimension

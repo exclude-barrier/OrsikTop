@@ -293,6 +293,68 @@ pub(super) fn slot_delta_tps(
     )
 }
 
+/// Decode work around a request completion, split for reconciliation with
+/// the aggregate `tokens_predicted_total` counter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CompletionSplit {
+    /// Decoded tokens that the previous sample already showed for slots whose
+    /// request has since finished. llama.cpp adds a request's whole decode
+    /// count to the aggregate counter only when it finishes, so this part of
+    /// the next aggregate jump was already reported live.
+    pub finished_before: u64,
+    /// Decode progress of slots that are still (or newly) busy, measured from
+    /// their own counters over the same interval.
+    pub continuing: u64,
+}
+
+/// Split the decode work between two `/slots` samples into requests that
+/// finished and slots that keep (or start) decoding. `None` when a slot
+/// cannot be paired by id or a busy slot reports no decode counter: the
+/// caller then keeps the plain aggregate fallback.
+pub(super) fn completion_split(
+    previous: &[SlotCounter],
+    current: &[SlotCounter],
+) -> Option<CompletionSplit> {
+    let mut previous_by_id = std::collections::HashMap::with_capacity(previous.len());
+    for slot in previous {
+        if previous_by_id.insert(slot.slot_id?, slot).is_some() {
+            return None;
+        }
+    }
+
+    let mut split = CompletionSplit::default();
+    for current_slot in current {
+        let busy_now = current_slot.processing == Some(true);
+        let previous_slot = previous_by_id.remove(&current_slot.slot_id?);
+        match previous_slot.filter(|slot| slot.processing == Some(true)) {
+            Some(previous_slot) => {
+                let before = previous_slot.decoded?;
+                let continuing = busy_now
+                    && task_ids_match(previous_slot.task_id, current_slot.task_id)
+                    && current_slot.decoded.is_some_and(|now| now >= before);
+                if continuing {
+                    split.continuing += current_slot.decoded? - before;
+                } else {
+                    split.finished_before += before;
+                    if busy_now {
+                        // A new request on the same slot counts from zero.
+                        split.continuing += current_slot.decoded?;
+                    }
+                }
+            }
+            None if busy_now => split.continuing += current_slot.decoded?,
+            None => {}
+        }
+    }
+    // A busy slot that disappeared from the response also finished.
+    for slot in previous_by_id.into_values() {
+        if slot.processing == Some(true) {
+            split.finished_before += slot.decoded?;
+        }
+    }
+    Some(split)
+}
+
 /// Live throughput, preferring the verified per-slot delta and otherwise the
 /// aggregate `/metrics` counter delta, per dimension. `None` means unavailable
 /// — never a fabricated zero.
