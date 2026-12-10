@@ -9,6 +9,7 @@ All notable changes to OrsikTop will be documented here.
 - Native Windows x64 build, portable ZIP and CI coverage. Windows uses NVIDIA NVML for device telemetry and Win32 snapshots for process thread counts and local llama.cpp discovery, with CPU/RAM and process metrics from `sysinfo`. Explicitly configured Strata, SGLang and vLLM endpoints are monitored as on Linux. Linux-only sources (procfs, sysfs, hwmon, DRM fdinfo, AMD and Intel GPU providers, CPU temperature and power, load average) report `—` on Windows instead of failing. Live NVIDIA verification on Windows is pending.
 - **vLLM and SGLang fill the slot-shaped rows.** The context meter shows the shared KV pool (`KV`, tokens used / pool capacity), `AVG (LIFE)` and `TIME` show per-request prefill and decode speed from the servers' own timing metrics, `REQ (AVG)` shows the mean finished-request size, and `SLOTS` reads `batched` instead of `—`.
 - **GPU attribution under WSL2.** WSL2's NVML lists no compute processes, so the server→GPU mapping stayed `—`. A server that holds `/dev/dxg` with the CUDA driver mapped is now attributed to the GPU when NVML sees exactly one; with several GPUs it stays unknown.
+- **Auto discovery finds vLLM and SGLang.** Local `vllm serve` / `python -m vllm.entrypoints.openai.api_server` and `python -m sglang.launch_server` processes are discovered like `llama-server` (default ports 8000 and 30000), so they no longer need `--server` and get a GPU mapping from their process.
 
 ### Changed
 
