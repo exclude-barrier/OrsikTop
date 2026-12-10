@@ -28,20 +28,6 @@ pub(super) fn draw_llm(
     state: &UiState,
     gpu_map: &GpuMapping,
 ) {
-    draw_llm_with(frame, area, llm, state, gpu_map, true);
-}
-
-/// `slot_overview_row`: draw the one-line per-slot overview under CTX. The
-/// inference-first layout turns it off because its SLOTS panel shows the
-/// same slots in full.
-pub(super) fn draw_llm_with(
-    frame: &mut Frame,
-    area: Rect,
-    llm: &LlmStats,
-    state: &UiState,
-    gpu_map: &GpuMapping,
-    slot_overview_row: bool,
-) {
     // While the connection is being re-established the panel keeps showing the
     // last good sample (offline grace). Mark the whole panel as not fresh so
     // the held values cannot be mistaken for live telemetry.
@@ -421,7 +407,7 @@ pub(super) fn draw_llm_with(
     // Compact per-slot context overview, directly below the CTX row it
     // supplements. Multi-slot servers only; on narrow widths the whole row is
     // dropped before any core metric is.
-    if slot_overview_row && llm.slots_available && llm.slot_count > 1 {
+    if llm.slots_available && llm.slot_count > 1 {
         if let Some(overview) =
             llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)
         {
