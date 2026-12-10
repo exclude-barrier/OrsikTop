@@ -6,8 +6,9 @@ OrsikTop is currently early-stage software. Security fixes are provided for the 
 
 | Version | Supported |
 | --- | --- |
-| 0.4.x | Yes |
-| < 0.4 | No |
+| Latest release | Yes |
+| Current `main` | Yes |
+| Older releases | No |
 
 ## Reporting a vulnerability
 

@@ -469,6 +469,9 @@ pub(crate) fn server_key(endpoint: &str) -> String {
     };
     let _ = url.set_password(None);
     let _ = url.set_username("");
+    // The fragment never reaches the server (RFC 3986 §3.5), so `…#a` and
+    // `…#b` address the same endpoint and must share an identity.
+    url.set_fragment(None);
     // `Url` already lower-cases the host and drops a default port. Normalize a
     // trailing slash on a non-root path so `…/v1` and `…/v1/` share a key.
     let path = url.path().to_string();
@@ -533,6 +536,15 @@ mod tests {
         assert_ne!(
             server_key("http://127.0.0.1:8081"),
             server_key("http://localhost:8081")
+        );
+        // The fragment is client-side only and not part of identity.
+        assert_eq!(
+            server_key("http://h:8080#one"),
+            server_key("http://h:8080#two")
+        );
+        assert_eq!(
+            server_key("http://h:8080/v1#x"),
+            server_key("http://h:8080/v1")
         );
         // Credentials are not part of identity.
         assert_eq!(

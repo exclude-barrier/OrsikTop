@@ -34,7 +34,8 @@ pub(crate) fn find_duplicate<'a>(list: &'a [String], candidate: &str) -> Option<
 /// trimmed original string (credentials/query preserved verbatim); on failure a
 /// human-readable, redacted error message.
 ///
-/// Accepts only absolute URLs with a host (parsed via `reqwest::Url`). The
+/// Accepts only absolute `http`/`https` URLs with a host (parsed via
+/// `reqwest::Url`); the HTTP client cannot poll any other scheme. The
 /// stored value is the trimmed input untouched — scheme, userinfo, path, query
 /// and fragment survive byte-for-byte, so credentials are never mangled. The
 /// error message never echoes the raw input: it names the problem and shows at
@@ -51,6 +52,12 @@ pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
             safe_endpoint(trimmed)
         ));
     };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "Server URL must use http:// or https://: {}",
+            safe_endpoint(trimmed)
+        ));
+    }
     if parsed.host_str().is_none() {
         return Err(format!(
             "Server URL must include a host: {}",
@@ -235,6 +242,12 @@ mod tests {
         // A distinct host is not a duplicate even with the same port/path.
         assert!(find_duplicate(&list, "http://127.0.0.1:8081/v1").is_none());
         assert!(find_duplicate(&list, "https://other.example:8443/v1").is_none());
+        // The fragment never reaches the server: same endpoint.
+        let list = vec!["http://localhost:8080#server1".to_string()];
+        let dup = find_duplicate(&list, "http://localhost:8080#server2")
+            .expect("fragment must not hide a duplicate");
+        assert_eq!(dup, "http://localhost:8080#server1");
+        assert!(find_duplicate(&list, "http://localhost:8080").is_some());
         // Empty list never reports a duplicate.
         assert!(find_duplicate(&[], "http://localhost:8081").is_none());
     }
@@ -257,6 +270,22 @@ mod tests {
         let err = normalize_endpoint("localhost:8080?token=hunter2").unwrap_err();
         assert!(err.contains(UNPARSEABLE_ENDPOINT), "{err}");
         assert!(!err.contains("hunter2"), "secret leaked: {err}");
+    }
+
+    #[test]
+    fn normalize_endpoint_rejects_non_http_schemes() {
+        for raw in [
+            "ftp://example.com",
+            "file://host/etc/passwd",
+            "ws://example.com:8080",
+            "wss://user:hunter2@example.com/socket",
+        ] {
+            let err = normalize_endpoint(raw).expect_err(raw);
+            assert!(err.contains("http:// or https://"), "{raw}: {err}");
+            assert!(!err.contains("hunter2"), "secret leaked: {err}");
+        }
+        assert!(normalize_endpoint("http://example.com").is_ok());
+        assert!(normalize_endpoint("HTTPS://example.com").is_ok());
     }
 
     #[test]

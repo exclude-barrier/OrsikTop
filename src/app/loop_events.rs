@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -24,8 +23,8 @@ use super::drain_try_recv;
 /// must not be mistaken for a temporarily empty queue.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pump_snapshots(
-    fast_rx: &Receiver<FastSnapshot>,
-    llm_rx: &Receiver<LlmSample>,
+    fast_rx: &SnapshotReceiver<FastSnapshot>,
+    llm_rx: &SnapshotReceiver<LlmSample>,
     llm_generation: u64,
     mapping_generation: u64,
     order: &[String],

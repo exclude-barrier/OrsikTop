@@ -39,7 +39,9 @@ mod process;
 mod server;
 mod workers;
 
+pub(crate) use channels::snapshot_channel;
 use channels::{drain_try_recv, join_bounded, try_send_snapshot};
+pub(crate) use channels::{SnapshotReceiver, SnapshotSender};
 use loop_events::{handle_key_event, handle_mouse_event, pump_snapshots};
 #[cfg(test)]
 use workers::next_cycle_target;
@@ -178,10 +180,10 @@ pub fn run(
     let offline_grace_shared = Arc::new(AtomicU64::new(settings.offline_grace_ms));
     let gpu_selector_shared = Arc::new(RwLock::new(settings.gpu_selector.clone()));
     let stop = Arc::new(AtomicBool::new(false));
-    let (fast_tx, fast_rx) = mpsc::sync_channel::<FastSnapshot>(2);
+    let (fast_tx, fast_rx) = snapshot_channel::<FastSnapshot>(2);
     // One sample per server per cycle must fit without being dropped, so the
     // bound matches the server cap rather than the single-server size.
-    let (llm_tx, llm_rx) = mpsc::sync_channel::<LlmSample>(MAX_MONITORED_SERVERS);
+    let (llm_tx, llm_rx) = snapshot_channel::<LlmSample>(MAX_MONITORED_SERVERS);
     let fast_drops = Arc::new(AtomicU64::new(0));
     let llm_drops = Arc::new(AtomicU64::new(0));
     // Server-set changes are carried with a monotonically increasing

@@ -1051,7 +1051,7 @@ fn soak_smoke_16_servers_shutdown_with_undrained_channel() {
     );
 
     // Exactly the channel capacity is buffered; everything else was dropped.
-    let buffered = samples.try_iter().count();
+    let buffered = std::iter::from_fn(|| samples.try_recv().ok()).count();
     assert_eq!(buffered, MAX_MONITORED_SERVERS);
 }
 

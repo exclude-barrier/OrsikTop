@@ -27,7 +27,7 @@ fn soak_worker_survives_malformed_json_and_recovers_without_mixing() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(300));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(MAX_MONITORED_SERVERS);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(MAX_MONITORED_SERVERS);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         vec![test_spec(&key_a, &a.base()), test_spec(&key_b, &b.base())],
@@ -102,7 +102,7 @@ fn soak_polls_the_maximum_monitored_server_count_independently() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(300));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(MAX_MONITORED_SERVERS);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(MAX_MONITORED_SERVERS);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         specs,
@@ -160,7 +160,7 @@ fn soak_clean_shutdown_is_bounded_while_a_server_hangs() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(300));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, _sample_rx) = mpsc::sync_channel::<LlmSample>(MAX_MONITORED_SERVERS);
+    let (sample_tx, _sample_rx) = crate::app::snapshot_channel::<LlmSample>(MAX_MONITORED_SERVERS);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         vec![test_spec(&key_a, &a.base())],

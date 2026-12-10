@@ -79,7 +79,8 @@ one is nonzero. A disconnect is not counted. This makes drops visible without
 waiting for the next delivered sample.
 
 **Remaining limit:** no per-server sequence number, so the exact missing sample
-is not identified; the counter is aggregate. The CFA-94 test
+is not identified; the counter is aggregate. Since the latest-wins queue, a full
+LLM queue evicts the oldest sample, not the newest. The CFA-94 test
 `soak_smoke_16_servers_shutdown_with_undrained_channel` still pins the drop
 behaviour.
 
@@ -90,13 +91,15 @@ behaviour.
 - `src/app.rs:1033-1036` — `try_send`, `Full` → drop; `Disconnected` → the fast
   worker exits.
 
-**Effect:** bounded FIFO with drop-new behavior: a full channel retains its
-queued snapshots and discards the incoming update, not "latest wins". The UI
-can briefly lag until a later sample is successfully enqueued.
+**Effect (0.6.0 and earlier):** bounded FIFO with drop-new behavior: a full channel
+retained its queued snapshots and discarded the incoming update. After a UI
+stall the dashboard first showed the stale queued readings.
 
-**Resolution:** the same `try_send_snapshot` counter covers this channel; the
-footer reports the fast and LLM counters together. Once queue space is available,
-a later refresh can be delivered; a full queue is not overwritten.
+**Resolution:** both worker queues are now `snapshot_channel`
+(`src/app/channels.rs`), a bounded "latest wins" queue: when full, the oldest
+queued snapshot is evicted and the drop counter is incremented. A stalled UI
+resumes with the freshest readings (`stalled_ui_resumes_with_the_freshest_snapshots`).
+The footer still reports the fast and LLM counters together.
 
 ## F4 — Polls are independent per server (resolved)
 
