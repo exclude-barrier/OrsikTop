@@ -15,7 +15,7 @@ use crate::discovery::DiscoveredGpu;
 use crate::domain::{
     DashboardSnapshot, GpuMapping, LocalServerIdentity, ServerBackend, ServerSpec, ServerSummary,
 };
-use crate::gpu_map::map_server_gpus;
+use crate::gpu_map::map_server_gpus_with_wsl;
 use crate::llama::{LlamaMonitor, LlmStats};
 use crate::ui::UiState;
 
@@ -84,6 +84,7 @@ pub(crate) fn build_server_summaries(
                 props_slot_count: stats.map_or(0, |stats| stats.props_slot_count),
                 context_used: stats.and_then(|stats| stats.context_used),
                 context_size: stats.map_or(0, |stats| stats.context_size),
+                context_is_kv_pool: stats.is_some_and(|stats| stats.context_is_kv_pool),
                 generation_tps: stats.and_then(|stats| stats.generation_tps),
             }
         })
@@ -243,12 +244,13 @@ pub(crate) fn map_server_identity(
     current_start_time: Option<u64>,
     render: Vec<crate::domain::DeviceId>,
     nvml: Vec<crate::domain::DeviceId>,
+    wsl: Option<crate::domain::DeviceId>,
     gpus: &[DiscoveredGpu],
 ) -> GpuMapping {
     if current_start_time != Some(expected.start_time) {
         return GpuMapping::Unknown;
     }
-    map_server_gpus(true, render, nvml, gpus)
+    map_server_gpus_with_wsl(render, nvml, wsl, gpus)
 }
 
 /// One monitored server's worker-side state.

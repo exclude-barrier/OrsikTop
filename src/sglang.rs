@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::batch::BatchTelemetry;
 use crate::llama::{metric_label, metric_series, MetricSample};
 
 const PREFIX: &str = "sglang:";
@@ -16,6 +17,7 @@ pub(crate) struct SglangMetrics {
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
     pub spec_batch_acceptance_pct: Option<f64>,
+    pub batch: BatchTelemetry,
 }
 
 #[derive(Default)]
@@ -67,6 +69,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut spec_valid = true;
     let mut ranks = BTreeMap::<_, SchedulerRank>::new();
     let mut canonical: Vec<MetricSample> = Vec::new();
+    let mut batch = BatchAccumulator::default();
     for sample in samples
         .iter()
         .filter(|sample| sample.name.starts_with(PREFIX))
@@ -77,6 +80,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             }
         }
         if sample.value < 0.0 {
+            continue;
+        }
+        if batch.collect(sample) {
             continue;
         }
         let name = match sample.name.as_str() {
@@ -193,7 +199,175 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             sglang.spec_enabled |= sglang.spec_batch_acceptance_pct.is_some();
         }
     }
+    sglang.batch = batch.finish();
     canonical.retain(|sample| sample.value.is_finite());
     *samples = canonical;
     Some(sglang)
+}
+
+/// Server-wide KV-pool and finished-request accumulators. KV gauges are
+/// reported once per scheduler rank: tensor/pipeline-parallel peers share one
+/// token pool, so only rank 0 of those groups counts, while data-parallel
+/// ranks (separate pools) are summed.
+#[derive(Default)]
+struct BatchAccumulator {
+    kv_used: BTreeMap<Vec<(String, String)>, f64>,
+    kv_capacity: BTreeMap<Vec<(String, String)>, f64>,
+    prefill_seconds: Option<f64>,
+    prefill_tokens: Option<f64>,
+    /// Summed inter-token gaps: the decode time of all requests so far,
+    /// including the ones still running.
+    itl_seconds: Option<f64>,
+    /// `sglang:generation_tokens_total`, which also counts running requests.
+    generation_total: Option<f64>,
+    prompt_count: Option<f64>,
+    prompt_tokens: Option<f64>,
+    generated_tokens: Option<f64>,
+    duplicate: bool,
+}
+
+fn add(total: &mut Option<f64>, value: f64) {
+    *total = Some(total.unwrap_or(0.0) + value);
+}
+
+fn is_primary_parallel_rank(sample: &MetricSample) -> bool {
+    ["tp_rank", "pp_rank", "attn_tp_rank"]
+        .iter()
+        .all(|label| metric_label(sample, label).is_none_or(|rank| rank == "0"))
+}
+
+impl BatchAccumulator {
+    /// Take a sample this accumulator owns. Returns `false` for any other.
+    fn collect(&mut self, sample: &MetricSample) -> bool {
+        let value = sample.value;
+        match sample.name.as_str() {
+            "sglang:num_used_tokens" | "sglang:max_total_num_tokens" => {
+                if is_primary_parallel_rank(sample) {
+                    let map = if sample.name == "sglang:num_used_tokens" {
+                        &mut self.kv_used
+                    } else {
+                        &mut self.kv_capacity
+                    };
+                    match metric_series(sample) {
+                        Some(series) => self.duplicate |= map.insert(series, value).is_some(),
+                        None => self.duplicate = true,
+                    }
+                }
+            }
+            "sglang:per_stage_req_latency_seconds_sum" => {
+                if metric_label(sample, "stage").as_deref() == Some("prefill_forward")
+                    && is_primary_parallel_rank(sample)
+                {
+                    add(&mut self.prefill_seconds, value);
+                }
+            }
+            // Computed (non-cached) prefill tokens, counted as prefill runs,
+            // like the per-request prefill-forward latency it is paired with.
+            "sglang:realtime_tokens_total" => {
+                if metric_label(sample, "mode").as_deref() == Some("prefill_compute")
+                    && is_primary_parallel_rank(sample)
+                {
+                    add(&mut self.prefill_tokens, value);
+                }
+            }
+            "sglang:inter_token_latency_seconds_sum" => add(&mut self.itl_seconds, value),
+            "sglang:generation_tokens_total" => {
+                // Shared with the canonical token totals: observe, don't consume.
+                add(&mut self.generation_total, value);
+                return false;
+            }
+            "sglang:prompt_tokens_histogram_count" => add(&mut self.prompt_count, value),
+            "sglang:prompt_tokens_histogram_sum" => add(&mut self.prompt_tokens, value),
+            "sglang:generation_tokens_histogram_sum" => add(&mut self.generated_tokens, value),
+            _ => return false,
+        }
+        true
+    }
+
+    fn finish(self) -> BatchTelemetry {
+        let total = |map: &BTreeMap<_, f64>| {
+            (!self.duplicate && !map.is_empty()).then(|| map.values().sum::<f64>())
+        };
+        // Both the inter-token gaps and the generation counter advance while
+        // requests run, so their ratio is a per-request decode speed that
+        // stays consistent under load. (End-to-end minus first-token latency
+        // is not: the first-token histogram counts requests still running.)
+        let decode_seconds = self.itl_seconds.filter(|_| self.generation_total.is_some());
+        BatchTelemetry {
+            kv_used_tokens: total(&self.kv_used),
+            kv_capacity_tokens: total(&self.kv_capacity),
+            prefill_tokens: self.prefill_tokens,
+            prefill_seconds: self.prefill_seconds,
+            decode_tokens: self.generation_total.filter(|_| decode_seconds.is_some()),
+            decode_seconds,
+            finished_requests: self.prompt_count,
+            finished_prompt_tokens: self.prompt_tokens,
+            finished_generated_tokens: self.generated_tokens,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llama::parse_prometheus;
+
+    const RANK0: &str =
+        "engine_type=\"unified\",model_name=\"m\",moe_ep_rank=\"0\",pp_rank=\"0\",tp_rank=\"0\"";
+    const RANK1: &str =
+        "engine_type=\"unified\",model_name=\"m\",moe_ep_rank=\"0\",pp_rank=\"0\",tp_rank=\"1\"";
+
+    fn parse(text: &str) -> SglangMetrics {
+        normalize(&mut parse_prometheus(text)).expect("SGLang detected")
+    }
+
+    #[test]
+    fn kv_pool_counts_one_tensor_parallel_rank() {
+        let text = format!(
+            "sglang:num_used_tokens{{{RANK0}}} 70667.0\n\
+             sglang:max_total_num_tokens{{{RANK0}}} 889856.0\n\
+             sglang:num_used_tokens{{{RANK1}}} 70667.0\n\
+             sglang:max_total_num_tokens{{{RANK1}}} 889856.0\n"
+        );
+        let batch = parse(&text).batch;
+        assert_eq!(batch.kv_used_tokens, Some(70667.0));
+        assert_eq!(batch.kv_capacity_tokens, Some(889856.0));
+    }
+
+    #[test]
+    fn live_counters_give_prefill_and_decode_time() {
+        let text = format!(
+            "sglang:per_stage_req_latency_seconds_sum{{{RANK0},stage=\"prefill_forward\"}} 2.0\n\
+             sglang:per_stage_req_latency_seconds_sum{{{RANK0},stage=\"request_process\"}} 99.0\n\
+             sglang:realtime_tokens_total{{{RANK0},mode=\"prefill_compute\"}} 9621.0\n\
+             sglang:realtime_tokens_total{{{RANK0},mode=\"prefill_cache\"}} 433170.0\n\
+             sglang:realtime_tokens_total{{{RANK0},mode=\"decode\"}} 357146.0\n\
+             sglang:prompt_tokens_histogram_sum{{model_name=\"m\"}} 531342.0\n\
+             sglang:prompt_tokens_histogram_count{{model_name=\"m\"}} 290.0\n\
+             sglang:generation_tokens_histogram_sum{{model_name=\"m\"}} 432028.0\n\
+             sglang:generation_tokens_total{{model_name=\"m\"}} 433000.0\n\
+             sglang:inter_token_latency_seconds_sum{{model_name=\"m\"}} 1695.0\n"
+        );
+        let mut samples = parse_prometheus(&text);
+        let batch = normalize(&mut samples).unwrap().batch;
+        assert_eq!(batch.prefill_seconds, Some(2.0));
+        assert_eq!(batch.prefill_tokens, Some(9621.0));
+        assert_eq!(batch.decode_seconds, Some(1695.0));
+        assert_eq!(batch.decode_tokens, Some(433000.0));
+        assert_eq!(batch.finished_requests, Some(290.0));
+        assert_eq!(batch.finished_prompt_tokens, Some(531342.0));
+        assert_eq!(batch.finished_generated_tokens, Some(432028.0));
+        // The generation counter still feeds the canonical token total.
+        assert!(samples
+            .iter()
+            .any(|s| s.name == "llamacpp:tokens_predicted_total" && s.value == 433000.0));
+    }
+
+    #[test]
+    fn decode_time_without_the_generation_counter_is_unavailable() {
+        let text = "sglang:inter_token_latency_seconds_sum{model_name=\"m\"} 5.0\n";
+        let batch = parse(text).batch;
+        assert_eq!(batch.decode_seconds, None);
+        assert_eq!(batch.decode_tokens, None);
+    }
 }

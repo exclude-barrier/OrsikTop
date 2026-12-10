@@ -15,7 +15,7 @@ use http::{endpoint_is_loopback, endpoint_url, fetch_json, fetch_raw, join_or};
 use metrics::{
     average_over_seconds, counter_delta_opt, counter_rate, parse_metrics_body, pick_metric_opt,
 };
-use prometheus::parse_prometheus;
+pub(crate) use prometheus::parse_prometheus;
 pub(crate) use prometheus::{metric_label, metric_series, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
 use slots::{apply_slots_json, choose_live_throughput, slot_delta_tps};
@@ -85,6 +85,10 @@ pub struct LlmStats {
     /// unavailable, empty, or the selected slot reports no `id` — never a
     /// guess. Only meaningful when `slots_available`.
     pub context_slot_id: Option<u64>,
+    /// True when (`context_used`, `context_size`) is the server-wide KV-pool
+    /// occupancy of a continuous-batching backend (vLLM, SGLang) rather than
+    /// one slot's context. The UI labels the meter `KV` instead of `CTX`.
+    pub context_is_kv_pool: bool,
     pub slots_available: bool,
     pub slot_count: u64,
     pub props_slot_count: u64,
@@ -110,6 +114,11 @@ pub struct LlmStats {
     /// `/slots` is unavailable, so an absent slot is never shown as `0`.
     pub request_prompt_tokens: Option<u64>,
     pub request_generated_tokens: Option<u64>,
+    /// Mean prompt / generated tokens per finished request, for batching
+    /// backends that expose no per-request slot. `None` before the first
+    /// request finishes or for backends that do not report it.
+    pub request_avg_prompt_tokens: Option<f64>,
+    pub request_avg_generated_tokens: Option<f64>,
     pub prompt_seconds_total: Option<f64>,
     pub generation_seconds_total: Option<f64>,
     pub prompt_tps: Option<f64>,

@@ -23,7 +23,7 @@ use crate::{
     },
     domain::{GpuEvidence, GpuMapping, GpuSelector, LocalServerIdentity},
     gpu::new_gpu_provider,
-    gpu_map::{map_server_gpus, nvml_compute_gpus, process_render_gpus},
+    gpu_map::{map_server_gpus_with_wsl, nvml_compute_gpus, process_render_gpus, wsl_cuda_gpu},
     llama::{LlamaMonitor, LlmStats, UNKNOWN_MODEL_LABEL},
     providers::nvidia::{discover_mig_children, init_nvml, MigChild},
     redact::{redact_urls, safe_endpoint},
@@ -496,7 +496,11 @@ fn server_gpu_mapping<S: crate::system::Sys>(
     }
     let render = process_render_gpus(sys, identity.pid, gpus);
     let nvml_keys = nvml_compute_gpus(nvml, identity.pid, mig_children);
-    map_server_gpus(true, render, nvml_keys, gpus)
+    let wsl = nvml_keys
+        .is_empty()
+        .then(|| wsl_cuda_gpu(sys, nvml, identity.pid))
+        .flatten();
+    map_server_gpus_with_wsl(render, nvml_keys, wsl, gpus)
 }
 
 /// Run the opt-in multi-server overview: collect the monitored/overflow set,
@@ -687,6 +691,7 @@ fn evidence_name(evidence: GpuEvidence) -> &'static str {
     match evidence {
         GpuEvidence::NvmlCompute => "NVML compute",
         GpuEvidence::RenderNodeFd => "DRM render-node fd",
+        GpuEvidence::WslCuda => "WSL2 CUDA client (single GPU)",
     }
 }
 

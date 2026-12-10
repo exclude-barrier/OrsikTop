@@ -388,7 +388,14 @@ pub(super) fn draw_server_selector(
         }
         if used + 18 <= inner_width {
             detail.push(Span::styled(
-                format!("CTX {ctx:<13} "),
+                format!(
+                    "{} {ctx:<13} ",
+                    if server.context_is_kv_pool {
+                        "KV "
+                    } else {
+                        "CTX"
+                    }
+                ),
                 Style::default().fg(MUTED),
             ));
             used += 18;

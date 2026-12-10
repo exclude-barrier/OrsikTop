@@ -1364,6 +1364,27 @@ fn model_path_is_shortened_for_display() {
 }
 
 #[test]
+fn split_gguf_shard_suffix_is_not_part_of_the_model_name() {
+    assert_eq!(
+        model_display_name(
+            "/root/models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+        ),
+        "Qwen4-35B-A3B-UD-Q4_K_M"
+    );
+    assert_eq!(model_display_name(r"D:\m\big-00003-of-00010.gguf"), "big");
+    // Only the exact five-digit shard pattern is removed.
+    assert_eq!(model_display_name("/m/run-1-of-2.gguf"), "run-1-of-2");
+    assert_eq!(
+        model_display_name("/m/00001-of-00002.gguf"),
+        "00001-of-00002"
+    );
+    assert_eq!(
+        model_display_name("/m/x-00001-of-0002.gguf"),
+        "x-00001-of-0002"
+    );
+}
+
+#[test]
 fn prometheus_payload_with_unknown_fields_keeps_known_metrics_and_labels() {
     let metrics = parse_prometheus(include_str!(
         "../../../tests/fixtures/metrics_schema_unknown.prom"

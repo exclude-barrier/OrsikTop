@@ -157,10 +157,12 @@ LLM fields, sensor gauges and history headers distinguish unavailable (`—`) fr
 | `LIVE` PP / TG | Instantaneous or short-window prefill / decode throughput, when available |
 | `AVG (LIFE)` | Server lifetime averages, separate from current request speed |
 | `REQUEST` | In-flight request prompt / generated-token progress; not current context occupancy |
+| `REQ (AVG)` | vLLM / SGLang: mean prompt / generated tokens of finished requests (these servers have no per-slot request) |
 | `TOTAL` | Cumulative prompt and generated-token counters |
 | `CTX` | Reported context used / capacity from one selected slot; not exact physical KV-cache usage |
+| `KV` | vLLM / SGLang: tokens held in the shared KV pool / pool capacity, replacing `CTX` (no slots) |
 | `CACHE` | Cumulative cached prompt-token count; no cache-hit percentage is inferred |
-| `SLOTS` | Busy / total slots |
+| `SLOTS` | Busy / total slots; `batched` for vLLM / SGLang, which batch requests without fixed slots |
 | `RUN` / `WAIT` | Running and queued requests, when exposed |
 | `LINK AGE` | Time OrsikTop has been connected to the selected endpoint |
 | `STATE` | Evidence-backed activity: `IDLE`, `PREFILL`, `GENERATING`, `PROCESSING` or `QUEUED` |
@@ -173,6 +175,8 @@ A connected server with no activity evidence shows `UNKNOWN`, not a guessed `IDL
 For llama.cpp, enable `/metrics` with `--metrics`. `/props` is cached; `/slots` is optional. Live slot rates use verified slot IDs paired across the same task, not array position. Missing or ambiguous slot identity, changed tasks or changed slot membership cause the per-slot path to abstain and use aggregate `/metrics` counters when available. Rates aggregate across active slots, while the CTX used/capacity pair comes from a single slot: the most-used busy slot, or most-used slot overall when idle. Occupancy comes only from direct `n_prompt_tokens`, never inferred from request progress or the high-water mark.
 
 For Strata, LIVE TG uses the server's short-window `live.tok_s` only while generating. LIVE PP stays unavailable because Strata does not expose an instantaneous prefill rate. Lifetime averages use cumulative totals, not per-request means. Build 0.1.40 lacks the slot occupancy field, so CTX used stays unavailable; newer schemas can report direct occupancy. REQUEST still uses the server's live request fields. See [Backend versions](BACKEND_VERSIONS.md) for schema mappings and verification limits, and [Telemetry verification](TELEMETRY_VERIFICATION.md) for detailed field evidence.
+
+For vLLM and SGLang, `AVG (LIFE)` and `TIME` are per-request speeds: computed (non-cached) prompt tokens over summed prefill time, and generated tokens over summed decode time. vLLM takes both from its finished-request histograms; SGLang uses its prefill-forward stage latency, computed prefill tokens and inter-token latency, which also advance while requests run. `KV` sums data-parallel pools and counts a tensor- or pipeline-parallel group once. Each value stays `—` when its series is missing, and on vLLM when any engine lacks it.
 
 ### GPU, system and processes
 

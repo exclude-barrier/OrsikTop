@@ -43,5 +43,23 @@ pub(super) fn model_display_name(value: &str) -> String {
         .find(|part| !part.is_empty() && *part != ".")
         .unwrap_or(value)
         .trim_end_matches(".gguf");
-    crate::redact::sanitize_display_text(name, MAX_MODEL_DISPLAY_CHARS)
+    crate::redact::sanitize_display_text(strip_split_suffix(name), MAX_MODEL_DISPLAY_CHARS)
+}
+
+/// Drop the `-00001-of-00003` suffix of a split GGUF. llama.cpp reports the
+/// path of the first shard it was started with; the shard number is not part
+/// of the model's name. Anything that is not exactly that shape is kept.
+fn strip_split_suffix(name: &str) -> &str {
+    let digits = |part: &str| part.len() == 5 && part.bytes().all(|b| b.is_ascii_digit());
+    let Some((rest, total)) = name.rsplit_once("-of-") else {
+        return name;
+    };
+    let Some((stem, shard)) = rest.rsplit_once('-') else {
+        return name;
+    };
+    if digits(shard) && digits(total) && !stem.is_empty() {
+        stem
+    } else {
+        name
+    }
 }

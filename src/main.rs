@@ -1,4 +1,5 @@
 mod app;
+mod batch;
 mod config;
 mod cpu;
 mod cpu_sensors;

@@ -284,6 +284,9 @@ pub enum GpuEvidence {
     NvmlCompute,
     /// The process opened a DRM render node that maps to the device BDF.
     RenderNodeFd,
+    /// WSL2: the process holds `/dev/dxg` with the CUDA driver loaded, and
+    /// NVML sees exactly one GPU (WSL2's NVML lists no compute processes).
+    WslCuda,
 }
 
 /// One GPU attributed to the inference server process.
@@ -959,6 +962,8 @@ pub struct ServerSummary {
     pub props_slot_count: u64,
     pub context_used: Option<u64>,
     pub context_size: u64,
+    /// The context pair is a batching server's KV-pool occupancy (`KV`).
+    pub context_is_kv_pool: bool,
     pub generation_tps: Option<f64>,
 }
 

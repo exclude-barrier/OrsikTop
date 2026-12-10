@@ -274,7 +274,14 @@ fn draw_compact(
         |value| format!("{value:.1} tok/s"),
     );
     lines.push(Line::from(vec![
-        Span::styled(" CTX ", Style::default().fg(MUTED)),
+        Span::styled(
+            if llm.context_is_kv_pool {
+                " KV  "
+            } else {
+                " CTX "
+            },
+            Style::default().fg(MUTED),
+        ),
         Span::styled(format!("{ctx:<18}"), Style::default().fg(WHITE)),
         Span::styled("GEN ", Style::default().fg(MUTED)),
         Span::styled(tps, Style::default().fg(WHITE)),
