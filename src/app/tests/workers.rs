@@ -128,7 +128,7 @@ fn real_worker_tags_samples_per_server_across_a_set_change() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(2_500));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(8);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(8);
     let (cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
 
     let worker = spawn_llm_worker(
@@ -225,7 +225,7 @@ fn real_worker_polls_multiple_servers_independently() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(2_500));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(16);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(16);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         vec![
@@ -278,7 +278,7 @@ fn an_unreachable_server_does_not_block_a_healthy_one() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(2_500));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(16);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(16);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         vec![
@@ -325,7 +325,7 @@ fn a_slow_server_does_not_delay_a_healthy_servers_delivery() {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(2_500));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(16);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(16);
     let (_cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         vec![
@@ -484,13 +484,18 @@ fn drain_try_recv_distinguishes_empty_from_disconnected() {
 
 #[test]
 fn try_send_snapshot_counts_full_channel_and_stops_on_disconnect() {
-    let (tx, rx) = mpsc::sync_channel::<u8>(1);
+    let (tx, rx) = crate::app::snapshot_channel::<u8>(1);
     let drops = AtomicU64::new(0);
 
     assert!(try_send_snapshot(&tx, 1, &drops));
     assert!(try_send_snapshot(&tx, 2, &drops));
     assert_eq!(drops.load(Ordering::Relaxed), 1);
-    assert_eq!(rx.try_recv().unwrap(), 1, "the pending snapshot is kept");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        2,
+        "latest wins: the oldest queued snapshot is evicted"
+    );
+    assert!(rx.try_recv().is_err());
 
     drop(rx);
     assert!(!try_send_snapshot(&tx, 3, &drops));
@@ -498,6 +503,62 @@ fn try_send_snapshot_counts_full_channel_and_stops_on_disconnect() {
         drops.load(Ordering::Relaxed),
         1,
         "a disconnect must not be counted as a dropped snapshot"
+    );
+}
+
+#[test]
+fn stalled_ui_resumes_with_the_freshest_snapshots() {
+    // A UI that stops draining while the worker keeps publishing must, on
+    // resume, see the newest readings, not the ones from before the stall.
+    let (tx, rx) = crate::app::snapshot_channel::<u32>(2);
+    let drops = AtomicU64::new(0);
+    for value in 0..100 {
+        assert!(try_send_snapshot(&tx, value, &drops));
+    }
+    assert_eq!(drops.load(Ordering::Relaxed), 98);
+    let mut seen = Vec::new();
+    assert_eq!(drain_try_recv(&rx, |v| seen.push(v)), Ok(()));
+    assert_eq!(seen, [98, 99]);
+
+    // Every sender gone and queue empty -> disconnected, after queued values.
+    assert!(try_send_snapshot(&tx, 100, &drops));
+    drop(tx);
+    let mut seen = Vec::new();
+    assert_eq!(drain_try_recv(&rx, |v| seen.push(v)), Err(()));
+    assert_eq!(seen, [100]);
+}
+
+#[test]
+fn snapshot_recv_timeout_wakes_on_send_and_on_disconnect() {
+    let (tx, rx) = crate::app::snapshot_channel::<u8>(4);
+    let sender = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        let _ = tx.send_latest(7);
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(7));
+    sender.join().unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(50)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn failed_poll_spawn_releases_the_in_flight_slot() {
+    use super::super::workers::release_on_spawn_failure;
+    let in_flight = AtomicBool::new(true);
+    let failed = Err(std::io::Error::other("simulated thread exhaustion"));
+    assert!(!release_on_spawn_failure(&in_flight, failed));
+    assert!(!in_flight.load(Ordering::Acquire), "slot must be retried");
+
+    let in_flight = AtomicBool::new(true);
+    assert!(release_on_spawn_failure(
+        &in_flight,
+        Ok(thread::spawn(|| {}))
+    ));
+    assert!(
+        in_flight.load(Ordering::Acquire),
+        "the poll thread owns the flag"
     );
 }
 

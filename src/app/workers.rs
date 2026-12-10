@@ -1,7 +1,7 @@
 //! Background workers: the fast system/GPU sampling loop and the LLM poll loop.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use crate::system::RealSys;
 
 use super::*;
 
-use super::try_send_snapshot;
+use super::{try_send_snapshot, SnapshotSender};
 
 /// Clears a server's in-flight flag even if the poll thread unwinds.
 struct PollFlag(Arc<AtomicBool>);
@@ -44,7 +44,7 @@ pub(super) fn spawn_fast_worker(
     process_refresh_ms: Arc<AtomicU64>,
     refresh_ms: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    tx: SyncSender<FastSnapshot>,
+    tx: SnapshotSender<FastSnapshot>,
     drops: Arc<AtomicU64>,
     server_identity_rx: Receiver<(u64, Option<LocalServerIdentity>)>,
 ) -> thread::JoinHandle<()> {
@@ -295,7 +295,7 @@ pub(super) fn spawn_llm_worker(
     refresh_ms: Arc<AtomicU64>,
     offline_grace_ms: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    tx: SyncSender<LlmSample>,
+    tx: SnapshotSender<LlmSample>,
     drops: Arc<AtomicU64>,
     server_rx: Receiver<LlmCommand>,
 ) -> thread::JoinHandle<()> {
@@ -343,33 +343,39 @@ pub(super) fn spawn_llm_worker(
                 let in_flight = Arc::clone(&slot.in_flight);
                 let sample_tx = sample_tx.clone();
                 let generation = generation;
-                thread::spawn(move || {
-                    let _flag = PollFlag(in_flight);
-                    let mut server = monitor
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let key = server.key.clone();
-                    let stats = poll_with_panic_report(|| {
-                        let raw_stats = match server.monitor.as_mut() {
-                            Some(monitor) => monitor.sample(),
-                            None => LlmStats {
-                                error: server.init_error.clone(),
-                                ..Default::default()
-                            },
-                        };
-                        stabilize_llm_sample(
-                            raw_stats,
-                            &mut server.last_good,
-                            Instant::now(),
-                            offline_grace,
-                        )
+                let flag_on_failure = Arc::clone(&slot.in_flight);
+                let spawned = thread::Builder::new()
+                    .name("orsiktop-llm-poll".to_string())
+                    .spawn(move || {
+                        let _flag = PollFlag(in_flight);
+                        let mut server = monitor
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let key = server.key.clone();
+                        let stats = poll_with_panic_report(|| {
+                            let raw_stats = match server.monitor.as_mut() {
+                                Some(monitor) => monitor.sample(),
+                                None => LlmStats {
+                                    error: server.init_error.clone(),
+                                    ..Default::default()
+                                },
+                            };
+                            stabilize_llm_sample(
+                                raw_stats,
+                                &mut server.last_good,
+                                Instant::now(),
+                                offline_grace,
+                            )
+                        });
+                        let _ = sample_tx.send(LlmSample {
+                            server: key,
+                            generation,
+                            stats,
+                        });
                     });
-                    let _ = sample_tx.send(LlmSample {
-                        server: key,
-                        generation,
-                        stats,
-                    });
-                });
+                // A failed spawn (OS out of threads/memory) must not take the
+                // coordinating worker down; the server is retried next cycle.
+                release_on_spawn_failure(&flag_on_failure, spawned);
             }
 
             let mut disconnected = false;
@@ -398,6 +404,22 @@ pub(super) fn spawn_llm_worker(
             thread::sleep(Duration::from_millis(25));
         }
     })
+}
+
+/// Clears a poll slot's in-flight flag when its poll thread could not be
+/// started, so the slot is not stuck "busy" forever. Returns whether the
+/// thread was started.
+pub(super) fn release_on_spawn_failure(
+    in_flight: &AtomicBool,
+    spawned: std::io::Result<thread::JoinHandle<()>>,
+) -> bool {
+    match spawned {
+        Ok(_) => true,
+        Err(_) => {
+            in_flight.store(false, Ordering::Release);
+            false
+        }
+    }
 }
 
 /// Sleeps until the next cycle boundary, clamping the live refresh value to

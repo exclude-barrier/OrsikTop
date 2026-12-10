@@ -4,6 +4,17 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Server URLs that differ only in their `#fragment` count as the same server, so they no longer bypass duplicate detection or take a second slot of the 16-server limit.
+- The server editor rejects URLs with schemes other than `http` and `https` (for example `ftp://`, `file://`, `ws://`), which the poller could never reach.
+- A failed attempt to start a per-server poll thread no longer panics the LLM worker; the server is retried on the next cycle.
+
+### Changed
+
+- Snapshot queues between the workers and the UI keep the newest readings when full ("latest wins"), so the dashboard resumes with current values after a stalled terminal instead of working through stale ones.
+- SECURITY.md names the supported versions without version numbers; README and USAGE describe the current mockup-A layout.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

@@ -141,9 +141,8 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
     })
 }
 
-/// `include_llm_rates`: add the DECODE/PREFILL lanes. The inference-first
-/// layout passes `false` because its THROUGHPUT panel already shows both
-/// rates; the classic layout passes `true`.
+/// `include_llm_rates`: add the DECODE/PREFILL lanes. Since mockup A there is
+/// no separate THROUGHPUT panel, so every caller currently passes `true`.
 pub(super) fn draw_history(
     frame: &mut Frame,
     area: Rect,

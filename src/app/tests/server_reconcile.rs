@@ -163,12 +163,12 @@ fn stale_llm_sample_is_rejected_across_generations() {
     // The real UI drain must retain B when A arrives *after* the current
     // result. Non-blocking reconciliation permits precisely this ordering.
     use std::sync::{atomic::AtomicU64, Arc};
-    let (_fast_tx, fast_rx) = mpsc::sync_channel(2);
-    let (llm_tx, llm_rx) = mpsc::sync_channel(2);
+    let (_fast_tx, fast_rx) = crate::app::snapshot_channel(2);
+    let (llm_tx, llm_rx) = crate::app::snapshot_channel(2);
     let a_key = a_sample.server.clone();
     let b_key = b_sample.server.clone();
-    llm_tx.send(b_sample).unwrap();
-    llm_tx.send(a_sample).unwrap();
+    llm_tx.send_latest(b_sample).ok().unwrap();
+    llm_tx.send_latest(a_sample).ok().unwrap();
     let order = vec![a_key.clone(), b_key.clone()];
     let endpoints = BTreeMap::from([
         (a_key.clone(), "http://a:1".into()),

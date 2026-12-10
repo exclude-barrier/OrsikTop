@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::domain::{server_key, GpuSelector};
+use crate::domain::{server_key, GpuSelector, MAX_REFRESH_MS, MIN_REFRESH_MS};
 
 const SERVER_KEY: &str = "server";
 const SERVERS_KEY: &str = "servers";
@@ -76,7 +76,7 @@ impl AppConfig {
             .filter(|value| !value.is_empty())
             .filter(|value| seen.insert(server_key(value)))
             .collect();
-        self.refresh_ms = self.refresh_ms.clamp(100, 10_000);
+        self.refresh_ms = self.refresh_ms.clamp(MIN_REFRESH_MS, MAX_REFRESH_MS);
         self.process_refresh_ms = self
             .process_refresh_ms
             .clamp(MIN_PROCESS_REFRESH_MS, MAX_PROCESS_REFRESH_MS);

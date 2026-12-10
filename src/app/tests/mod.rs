@@ -598,14 +598,14 @@ fn start_soak_worker(
     offline_ms: u64,
 ) -> (
     Arc<AtomicBool>,
-    mpsc::Receiver<LlmSample>,
+    crate::app::SnapshotReceiver<LlmSample>,
     mpsc::Sender<LlmCommand>,
     thread::JoinHandle<()>,
 ) {
     let refresh = Arc::new(AtomicU64::new(MIN_LLM_POLL_MS));
     let offline = Arc::new(AtomicU64::new(offline_ms));
     let stop = Arc::new(AtomicBool::new(false));
-    let (sample_tx, sample_rx) = mpsc::sync_channel::<LlmSample>(MAX_MONITORED_SERVERS);
+    let (sample_tx, sample_rx) = crate::app::snapshot_channel::<LlmSample>(MAX_MONITORED_SERVERS);
     let (cmd_tx, cmd_rx) = mpsc::channel::<LlmCommand>();
     let worker = spawn_llm_worker(
         specs,
@@ -635,7 +635,7 @@ fn join_within(worker: thread::JoinHandle<()>, bound: Duration) -> bool {
 /// Drain samples until `key` reports connected with its own `model`, or
 /// panic at the deadline (a timeout bounds failure, never success).
 fn wait_for_connected(
-    samples: &mpsc::Receiver<LlmSample>,
+    samples: &crate::app::SnapshotReceiver<LlmSample>,
     key: &str,
     model: &str,
     deadline: Duration,
