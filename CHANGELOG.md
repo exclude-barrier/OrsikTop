@@ -4,6 +4,10 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Idle SGLang shows 0.0 tok/s decode.** With no running request on any scheduler rank the DECODE value now reads `0.0 tok/s` like llama.cpp instead of `—`. An idle rank still never reports its stale last rate.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added
