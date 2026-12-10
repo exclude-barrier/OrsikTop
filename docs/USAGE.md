@@ -8,9 +8,9 @@ OrsikTop observes inference servers and the local Linux or Windows machine. It n
 
 | Action | Control |
 | --- | --- |
-| Quit the dashboard | `Esc` |
+| Quit the dashboard | `q` |
 | Open / close help | `h` |
-| Open settings | `q` |
+| Open settings | `Esc` |
 | Open server selector | `s` |
 | Process search by program, command or PID | `/` |
 | Faster refresh | click `[ - ]`, `-` or `[` |
@@ -21,7 +21,7 @@ OrsikTop observes inference servers and the local Linux or Windows machine. It n
 | Expand / collapse a same-program group | right-click its row |
 | Sort processes | click `PID`, `PROGRAM`, `CPU`, `MEM` or `THR` |
 
-`Esc` closes an open dialog before it quits the dashboard. The help popup includes a metric legend. The full dashboard needs 72×22 terminal cells; between that size and the 54×16 minimum, a reduced layout shows the essentials. From 110 columns and about 40 rows (32 while no server is connected) the inference-first layout puts LLM INFERENCE and its 60 s THROUGHPUT graphs (decode above prefill) on top, then GPU with a SLOTS panel beside SYSTEM, then HISTORY and PROCESSES. Smaller terminals keep the classic layout. Below the minimum, resize the terminal to continue.
+`Esc` closes an open dialog; with no dialog open it opens settings. `q` quits. The help popup includes a metric legend. The full dashboard needs 72×22 terminal cells; between that size and the 54×16 minimum, a reduced layout shows the essentials. From 110 columns and about 40 rows (32 while no server is connected) the inference-first layout puts LLM INFERENCE and its 60 s THROUGHPUT graphs (decode above prefill) on top, then GPU with a SLOTS panel beside SYSTEM, then HISTORY and PROCESSES. Smaller terminals keep the classic layout. Below the minimum, resize the terminal to continue.
 
 The main refresh interval is adjustable from 100 to 10,000 ms. LLM polling has a 250 ms floor; a 100 ms UI setting does not mean 100 ms HTTP polling. Process refresh and offline grace have separate settings.
 
@@ -55,7 +55,7 @@ For a local server, process identity plus NVML compute-process or DRM render-nod
 
 ## Settings
 
-Press `q` to open Settings. Host/IP and Port edit the primary endpoint; **SERVER LIST** manages additional endpoints.
+Press `Esc` to open Settings. Host/IP and Port edit the primary endpoint; **SERVER LIST** manages additional endpoints.
 
 - `Tab`, `↑`, `↓`: move between fields.
 - Type / `Backspace`: edit values.

@@ -71,14 +71,14 @@ fn ctx_stats_metrics_unavailable(used: u64, capacity: u64) -> LlmStats {
     }
 }
 
-/// The rendered CTX row (sections have no side borders; trailing padding
-/// trimmed) — i.e. exactly what the Paragraph had room for.
+/// The rendered CTX row (panel side borders and trailing padding trimmed) —
+/// i.e. exactly what the Paragraph had room for.
 /// A row that was clipped by the panel shows its truncated tail here.
 /// Fails loudly if no CTX row was drawn.
 fn ctx_inner_row(rows: &[String]) -> String {
     rows.iter()
         .filter(|row| row.contains("CTX"))
-        .map(|inner| inner.trim_end().to_string())
+        .map(|row| row.trim_matches('│').trim_end().to_string())
         .next()
         .unwrap_or_else(|| panic!("no CTX row drawn in the panel:\n{}", rows.join("\n")))
 }

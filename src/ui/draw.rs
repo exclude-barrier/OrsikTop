@@ -1,7 +1,6 @@
 //! The dashboard layout shell: the full, compact and too-small draw paths
 //! plus the header, LLM/system, bottom and footer panels.
 
-use super::widgets::section_block;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -10,18 +9,29 @@ use ratatui::{
     Frame,
 };
 
+use super::widgets::{compact_rate, panel_block};
 use super::{
     button_span, compact_endpoint, draw_gpu, draw_help_popup, draw_history, draw_llm,
     draw_llm_rate_history_stacked, draw_llm_with, draw_processes, draw_server_selector,
     draw_settings_popup, draw_slots, draw_system, enc_dec_idle, fit_cell, friendly_llm_error,
     llm_link_status, llm_phase, load_average_text, metrics_unavailable_reason, system_panel_height,
     GpuMapping, GpuStats, LlmStats, ProcessStats, ServerSummary, SystemStats, UiState, BG_BLACK,
-    BORDER, CYAN, MUTED, ORK_GREEN, WHITE, YELLOW,
+    BORDER, CYAN, LLM_ACCENT, MUTED, ORK_GREEN, PROCESS_SELECTED_BG, RED, WHITE, YELLOW,
 };
 
 const REFRESH_CONTROL_WIDTH: u16 = 22;
 /// Rows of the header and of the footer: one line plus one rule.
 pub(crate) const BAR_ROWS: u16 = 2;
+
+/// Header rows: the status line over its rule, plus the server strip when
+/// more than one server is monitored.
+fn header_rows(servers: &[ServerSummary]) -> u16 {
+    if servers.len() > 1 {
+        BAR_ROWS + 1
+    } else {
+        BAR_ROWS
+    }
+}
 
 /// Hard floor below which even the reduced layout cannot be drawn usefully.
 /// At or above this size the dashboard stays usable; below it the too-small
@@ -103,7 +113,7 @@ pub fn draw(
     let llm_height = if llm.connected { 12 } else { 5 };
     let system_height = system_panel_height(system);
 
-    if let Some(rows) = inference_first_rows(area, llm_height, system_height, gpu) {
+    if let Some(rows) = inference_first_rows(area, llm_height, system_height, gpu, servers) {
         draw_header(
             frame,
             rows[0],
@@ -117,7 +127,7 @@ pub fn draw(
             overflow.len(),
         );
         draw_inference_row(frame, rows[1], llm, state, gpu_map);
-        draw_hardware_row(frame, rows[2], gpu, gpu_map, system, llm);
+        draw_hardware_row(frame, rows[2], gpu, gpu_map, system, llm, state);
         draw_bottom_inference(frame, rows[3], state, &system.processes);
         draw_footer(frame, rows[4], llm, gpu, state);
         draw_overlays(frame, area, servers, selected_server, overflow, state);
@@ -125,14 +135,15 @@ pub fn draw(
     }
     let middle_height = llm_height.max(system_height);
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
-    let history_required = BAR_ROWS + gpu_height + middle_height + 5 + BAR_ROWS;
+    let header_height = header_rows(servers);
+    let history_required = header_height + gpu_height + middle_height + 5 + BAR_ROWS;
     let show_history = area.height >= history_required;
 
     let rows = if show_history {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(BAR_ROWS),
+                Constraint::Length(header_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(5),
@@ -143,7 +154,7 @@ pub fn draw(
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(BAR_ROWS),
+                Constraint::Length(header_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
                 Constraint::Min(0),
@@ -164,7 +175,7 @@ pub fn draw(
         selected_server,
         overflow.len(),
     );
-    draw_gpu(frame, rows[1], gpu, gpu_map);
+    draw_gpu(frame, rows[1], gpu, gpu_map, Some(&state.gpu_history));
     draw_llm_and_system(frame, rows[2], system, llm, state, gpu_map);
 
     if show_history {
@@ -220,10 +231,7 @@ fn draw_compact(
     servers: &[ServerSummary],
     selected_server: &str,
 ) {
-    let block = Block::default()
-        .title(" OrsikTop · compact ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(BORDER));
+    let block = panel_block(" OrsikTop · compact ", LLM_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -307,7 +315,7 @@ fn draw_compact(
     // Keep this short enough to survive the 52-column inner width of the
     // 54-wide hard floor even with a 5-digit refresh interval.
     lines.push(Line::from(Span::styled(
-        format!(" {refresh_ms}ms · h help · q settings · esc quit"),
+        format!(" {refresh_ms}ms · h help · esc settings · q quit"),
         Style::default().fg(MUTED),
     )));
 
@@ -338,12 +346,7 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
     frame.render_widget(
         Paragraph::new("OrsikTop needs at least 54x16 terminal cells")
             .style(Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD))
-            .block(
-                Block::default()
-                    .title(" OrsikTop ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(BORDER)),
-            ),
+            .block(panel_block(" OrsikTop ", LLM_ACCENT)),
         area,
     );
 }
@@ -383,10 +386,13 @@ fn draw_header(
 
         let mut spans = vec![
             Span::styled(
-                " OrsikTop ",
-                Style::default().fg(ORK_GREEN).add_modifier(Modifier::BOLD),
+                " ◆ OrsikTop ",
+                Style::default()
+                    .fg(BG_BLACK)
+                    .bg(LLM_ACCENT)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("· ", Style::default().fg(BORDER)),
+            Span::raw(" "),
             Span::styled(status, status_style),
         ];
         // The request phase (GENERATING, PREFILL, IDLE, …) next to the link
@@ -438,6 +444,18 @@ fn draw_header(
         );
     }
 
+    if inner.height >= 2 && servers.len() > 1 {
+        frame.render_widget(
+            Paragraph::new(server_strip_line(
+                servers,
+                selected_server,
+                overflow_count,
+                inner.width as usize,
+            )),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+    }
+
     if let Some(c) = controls {
         let start_x = c.minus.x.saturating_sub(1);
         frame.render_widget(
@@ -463,10 +481,13 @@ fn inference_first_rows(
     llm_height: u16,
     system_height: u16,
     gpu: &GpuStats,
+    servers: &[ServerSummary],
 ) -> Option<std::rc::Rc<[Rect]>> {
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
     let hardware_height = system_height.max(gpu_height + 3);
-    let required = BAR_ROWS + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + BAR_ROWS;
+    let header_height = header_rows(servers);
+    let required =
+        header_height + llm_height + hardware_height + INFERENCE_BOTTOM_MIN_HEIGHT + BAR_ROWS;
     if area.width < INFERENCE_FIRST_MIN_WIDTH || area.height < required {
         return None;
     }
@@ -474,7 +495,7 @@ fn inference_first_rows(
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(BAR_ROWS),
+                Constraint::Length(header_height),
                 Constraint::Length(llm_height),
                 Constraint::Length(hardware_height),
                 Constraint::Min(INFERENCE_BOTTOM_MIN_HEIGHT),
@@ -498,7 +519,7 @@ fn draw_inference_row(
         .split(area);
     draw_llm_with(frame, cols[0], llm, state, gpu_map, false);
 
-    let block = section_block(" THROUGHPUT · 60 s ");
+    let block = panel_block(" THROUGHPUT · 60 s ", LLM_ACCENT);
     let inner = block.inner(cols[1]);
     frame.render_widget(block, cols[1]);
     if inner.width >= 20 && inner.height >= 4 {
@@ -514,6 +535,7 @@ fn draw_hardware_row(
     gpu_map: &GpuMapping,
     system: &SystemStats,
     llm: &LlmStats,
+    state: &UiState,
 ) {
     let gpu_height = if enc_dec_idle(gpu) { 6 } else { 7 };
     let cols = Layout::default()
@@ -527,7 +549,7 @@ fn draw_hardware_row(
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(gpu_height), Constraint::Min(3)])
         .split(cols[0]);
-    draw_gpu(frame, left[0], gpu, gpu_map);
+    draw_gpu(frame, left[0], gpu, gpu_map, Some(&state.gpu_history));
     draw_slots(frame, left[1], llm);
     draw_system(frame, cols[1], system);
 }
@@ -593,7 +615,7 @@ pub(super) fn footer_status(llm: &LlmStats, gpu: &GpuStats) -> String {
     } else if !gpu.error.is_empty() {
         format!("GPU · {}", gpu.error)
     } else {
-        "READY · MORE POWER, HAPPIER ORKS".to_string()
+        "● all telemetry live".to_string()
     }
 }
 
@@ -629,18 +651,19 @@ pub(super) fn draw_footer(
             fit_cell(&state.process_search_query, 30)
         )
     } else if inner.width >= 110 {
-        " [esc] quit  [h] help  [s] servers  [q] settings  [-/+] refresh  [/] search  [dbl] pin "
+        " [q] quit  [h] help  [s] servers  [esc] settings  [-/+] refresh  [/] search  [dbl] pin "
             .to_string()
     } else {
-        " [esc] quit  [h] help  [q] settings  [/] search  [dbl] pin ".to_string()
+        " [q] quit  [h] help  [esc] settings  [/] search  [dbl] pin ".to_string()
     };
     let help_width = help.chars().count() as u16;
+    let help_line = if state.process_search_open {
+        Line::from(Span::styled(help, Style::default().fg(LLM_ACCENT)))
+    } else {
+        key_hint_line(&help)
+    };
     frame.render_widget(
-        Paragraph::new(help).style(Style::default().fg(if state.process_search_open {
-            CYAN
-        } else {
-            MUTED
-        })),
+        Paragraph::new(help_line),
         Rect::new(inner.x, inner.y, inner.width.min(help_width), 1),
     );
 
@@ -659,6 +682,132 @@ pub(super) fn draw_footer(
             ),
         );
     }
+}
+
+/// One chip per monitored server: state dot, position, label and a short
+/// state or decode rate. Chips that do not fit collapse into `+N more`; the
+/// selected server is highlighted. Only already-collected summary data is
+/// shown, so a server without evidence reads `—`, never a guessed idle.
+pub(super) fn server_strip_line(
+    servers: &[ServerSummary],
+    selected: &str,
+    overflow_count: usize,
+    width: usize,
+) -> Line<'static> {
+    let head = " SERVERS ";
+    let mut spans = vec![Span::styled(
+        head,
+        Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+    )];
+    let mut used = head.chars().count();
+    let tail_reserve = 24;
+    for (index, server) in servers.iter().enumerate() {
+        let (dot, state, color) = server_chip_state(server);
+        let label = fit_cell(&server.label, 22);
+        let chip_width = 1
+            + 1
+            + 1
+            + (index + 1).to_string().len()
+            + 1
+            + label.chars().count()
+            + 1
+            + state.chars().count()
+            + 2;
+        let remaining = servers.len() - index;
+        if used + chip_width + if remaining > 1 { tail_reserve } else { 0 } > width {
+            let offline = servers[index..]
+                .iter()
+                .filter(|s| !s.connected && !s.reconnecting)
+                .count();
+            let mut more = format!(" +{remaining} more");
+            if offline > 0 {
+                more.push_str(&format!(" ({offline} offline)"));
+            }
+            spans.push(Span::styled(more, Style::default().fg(MUTED)));
+            break;
+        }
+        let is_selected = server.key == selected;
+        let bg = if is_selected {
+            Style::default().bg(PROCESS_SELECTED_BG)
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(" ", bg));
+        spans.push(Span::styled(dot, bg.fg(color)));
+        spans.push(Span::styled(format!(" {} ", index + 1), bg.fg(MUTED)));
+        let label_style = if is_selected {
+            bg.fg(WHITE).add_modifier(Modifier::BOLD)
+        } else {
+            bg.fg(WHITE)
+        };
+        spans.push(Span::styled(label, label_style));
+        spans.push(Span::styled(format!(" {state} "), bg.fg(color)));
+        spans.push(Span::styled("│", Style::default().fg(BORDER)));
+        used += chip_width;
+    }
+    if overflow_count > 0 {
+        spans.push(Span::styled(
+            format!("  {overflow_count} over limit"),
+            Style::default().fg(YELLOW),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn server_chip_state(server: &ServerSummary) -> (&'static str, String, ratatui::style::Color) {
+    use crate::domain::ActivityPhase;
+    if server.reconnecting {
+        return ("●", "stale".to_string(), YELLOW);
+    }
+    if !server.connected {
+        return ("○", "offline".to_string(), RED);
+    }
+    match server.phase {
+        Some(ActivityPhase::Generating) => (
+            "●",
+            server
+                .generation_tps
+                .map(|tps| format!("{} t/s", compact_rate(tps)))
+                .unwrap_or_else(|| "decoding".to_string()),
+            ORK_GREEN,
+        ),
+        Some(ActivityPhase::Prefill) => ("●", "prefill".to_string(), LLM_ACCENT),
+        Some(ActivityPhase::Idle) => ("●", "idle".to_string(), MUTED),
+        Some(ActivityPhase::Unknown) | None => ("●", "—".to_string(), MUTED),
+        Some(_) => ("●", "busy".to_string(), ORK_GREEN),
+    }
+}
+
+/// Splits a `[key] action` hint string into spans: each key as a bold chip
+/// and the action text muted. The text (and so
+/// its width) is unchanged.
+fn key_hint_line(text: &str) -> Line<'static> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some(close) = rest[open..].find(']').map(|i| open + i) else {
+            break;
+        };
+        if open > 0 {
+            spans.push(Span::styled(
+                rest[..open].to_string(),
+                Style::default().fg(MUTED),
+            ));
+        }
+        // The brackets become a key chip of the same width.
+        spans.push(Span::styled(
+            format!(" {} ", &rest[open + 1..close]),
+            Style::default()
+                .fg(WHITE)
+                .bg(BORDER)
+                .add_modifier(Modifier::BOLD),
+        ));
+        rest = &rest[close + 1..];
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_string(), Style::default().fg(MUTED)));
+    }
+    Line::from(spans)
 }
 
 pub fn refresh_controls(area: Rect) -> Option<RefreshControls> {
