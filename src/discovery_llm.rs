@@ -1,7 +1,7 @@
-//! llama.cpp server discovery.
+//! Local inference server discovery (llama.cpp, vLLM, SGLang).
 //!
-//! OrsikTop can auto-discover a running `llama-server` / `llama serve`
-//! process by scanning `/proc`. Discovery here keeps *every* candidate
+//! OrsikTop can auto-discover a running `llama-server` / `llama serve`, `vllm serve`
+//! or SGLang `launch_server` process by scanning `/proc`. Discovery here keeps *every* candidate
 //! endpoint (not just one) and selects a single endpoint to monitor with a
 //! stable, documented rule — **never by PID**. The remaining candidates stay
 //! available for selection (pinning `server=`) and diagnostics (S18).
@@ -74,12 +74,12 @@ pub fn discover_processes<S: Sys>(sys: &S) -> Vec<LlamaServerCandidate> {
             continue;
         };
         let args = parse_cmdline(&cmdline);
-        if !is_llama_server_process(&args) {
+        let Some(kind) = server_kind(&args) else {
             continue;
-        }
+        };
         // A server whose `--port` is unparseable yields no trustworthy endpoint
-        // and is skipped rather than assumed to be on 8080.
-        let Some(endpoint) = endpoint_from_args(&args) else {
+        // and is skipped rather than assumed to be on its default port.
+        let Some(endpoint) = kind.endpoint(&args) else {
             continue;
         };
         let start_after = read_process_start_time(sys, pid);
@@ -271,29 +271,91 @@ fn parse_cmdline(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_llama_server_process(args: &[String]) -> bool {
-    let Some(executable) = args.first() else {
-        return false;
-    };
-    let executable = Path::new(executable)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(executable);
-
-    executable.contains("llama-server")
-        || (executable == "llama" && args.get(1).is_some_and(|arg| arg == "serve"))
+/// The inference servers discovery recognizes from a command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerKind {
+    LlamaCpp,
+    Vllm,
+    Sglang,
 }
 
+impl ServerKind {
+    /// The port the server listens on when `--port` is absent.
+    fn default_port(self) -> u16 {
+        match self {
+            ServerKind::LlamaCpp => 8080,
+            ServerKind::Vllm => 8000,
+            ServerKind::Sglang => 30000,
+        }
+    }
+
+    fn endpoint(self, args: &[String]) -> Option<String> {
+        let host = cli_value(args, "--host").unwrap_or_else(|| "127.0.0.1".to_string());
+        // A missing `--port` uses the server's default; a present-but-unparseable
+        // one is not silently replaced (that could name a different server).
+        let port = match cli_value(args, "--port") {
+            Some(value) => value.parse::<u16>().ok()?,
+            None => self.default_port(),
+        };
+        let host = connect_host(&host);
+        Some(format!("http://{host}:{port}"))
+    }
+}
+
+fn file_name(arg: &str) -> &str {
+    // Command lines may come from either platform's path conventions.
+    arg.rsplit(['/', '\\']).next().unwrap_or(arg)
+}
+
+/// Recognize a server's main process from its command line.
+///
+/// llama.cpp: `llama-server …` or `llama serve …`. vLLM: `vllm serve …`
+/// (also run as `python …/bin/vllm serve`) or `python -m
+/// vllm.entrypoints.openai.api_server`. SGLang: `python -m
+/// sglang.launch_server` or `sglang serve`. The worker processes these servers
+/// spawn rename themselves (`VLLM::EngineCore`, `sglang::scheduler`) or run
+/// `python -c …`, so only the process that owns the HTTP port matches.
+fn server_kind(args: &[String]) -> Option<ServerKind> {
+    let executable = file_name(args.first()?);
+    if executable.contains("llama-server")
+        || (executable == "llama" && args.get(1).is_some_and(|arg| arg == "serve"))
+    {
+        return Some(ServerKind::LlamaCpp);
+    }
+    // The entry point runs directly or as the script of a Python interpreter.
+    let python = executable.starts_with("python");
+    let script = [0, 1]
+        .into_iter()
+        .filter(|index| *index == 0 || python)
+        .find(|index| {
+            args.get(*index)
+                .is_some_and(|arg| matches!(file_name(arg), "vllm" | "sglang"))
+        })
+        .filter(|index| args.get(index + 1).is_some_and(|arg| arg == "serve"));
+    if let Some(index) = script {
+        return match file_name(&args[index]) {
+            "vllm" => Some(ServerKind::Vllm),
+            _ => Some(ServerKind::Sglang),
+        };
+    }
+    if !python {
+        return None;
+    }
+    let module = args
+        .get(1..)?
+        .windows(2)
+        .find_map(|pair| (pair[0] == "-m").then(|| pair[1].as_str()))?;
+    match module {
+        "vllm.entrypoints.openai.api_server" => Some(ServerKind::Vllm),
+        "sglang.launch_server" => Some(ServerKind::Sglang),
+        _ => None,
+    }
+}
+
+/// llama.cpp endpoint of a command line (used by the Windows scan).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn endpoint_from_args(args: &[String]) -> Option<String> {
-    let host = cli_value(args, "--host").unwrap_or_else(|| "127.0.0.1".to_string());
-    // A missing `--port` uses llama.cpp's default; a present-but-unparseable one
-    // is not silently turned into 8080 (that could name a different server).
-    let port = match cli_value(args, "--port") {
-        Some(value) => value.parse::<u16>().ok()?,
-        None => 8080,
-    };
-    let host = connect_host(&host);
-    Some(format!("http://{host}:{port}"))
+    ServerKind::LlamaCpp.endpoint(args)
 }
 
 fn connect_host(host: &str) -> String {
@@ -345,9 +407,113 @@ mod tests {
         ];
         let unrelated = vec!["/usr/bin/llama".to_string(), "chat".to_string()];
 
-        assert!(is_llama_server_process(&server));
-        assert!(is_llama_server_process(&serve));
-        assert!(!is_llama_server_process(&unrelated));
+        assert_eq!(server_kind(&server), Some(ServerKind::LlamaCpp));
+        assert_eq!(server_kind(&serve), Some(ServerKind::LlamaCpp));
+        assert_eq!(server_kind(&unrelated), None);
+    }
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn recognizes_vllm_and_sglang_main_processes_only() {
+        // Command lines as captured live on WSL2 (vLLM 0.34, SGLang 1.0).
+        let vllm = args(&[
+            "/root/t/vllm-env/bin/python",
+            "/root/t/vllm-env/bin/vllm",
+            "serve",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+            "--port",
+            "8000",
+        ]);
+        let sglang = args(&[
+            "/root/t/sgl-env/bin/python",
+            "-m",
+            "sglang.launch_server",
+            "--model-path",
+            "Qwen/Qwen2.5-0.5B-Instruct",
+            "--port",
+            "30000",
+        ]);
+        assert_eq!(server_kind(&vllm), Some(ServerKind::Vllm));
+        assert_eq!(server_kind(&sglang), Some(ServerKind::Sglang));
+        assert_eq!(
+            server_kind(&args(&["vllm", "serve", "m"])),
+            Some(ServerKind::Vllm)
+        );
+        assert_eq!(
+            server_kind(&args(&[
+                "python3",
+                "-m",
+                "vllm.entrypoints.openai.api_server"
+            ])),
+            Some(ServerKind::Vllm)
+        );
+        // Worker processes and other subcommands are not servers.
+        for other in [
+            args(&["VLLM::EngineCore"]),
+            args(&["sglang::scheduler"]),
+            args(&[
+                "/root/t/vllm-env/bin/python",
+                "-c",
+                "from multiprocessing.resource_tracker import main;main(40)",
+            ]),
+            args(&["vllm", "bench", "serve"]),
+            args(&["python3", "-m", "vllm.entrypoints.cli"]),
+            args(&["/usr/bin/vim", "vllm", "serve"]),
+        ] {
+            assert_eq!(server_kind(&other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn vllm_and_sglang_use_their_default_ports() {
+        assert_eq!(
+            ServerKind::Vllm.endpoint(&args(&["vllm", "serve", "m"])),
+            Some("http://127.0.0.1:8000".to_string())
+        );
+        assert_eq!(
+            ServerKind::Sglang.endpoint(&args(&["python", "-m", "sglang.launch_server"])),
+            Some("http://127.0.0.1:30000".to_string())
+        );
+        assert_eq!(
+            ServerKind::Vllm.endpoint(&args(&[
+                "vllm",
+                "serve",
+                "m",
+                "--host",
+                "0.0.0.0",
+                "--port=8123"
+            ])),
+            Some("http://127.0.0.1:8123".to_string())
+        );
+    }
+
+    #[test]
+    fn discovers_a_vllm_server_with_its_identity() {
+        let mut sys = FixtureSys::default();
+        sys.dir_entry("/proc", "703", true, false)
+            .dir_entry("/proc", "777", true, false)
+            .file(
+                "/proc/703/cmdline",
+                cmdline(&[
+                    "/venv/bin/python",
+                    "/venv/bin/vllm",
+                    "serve",
+                    "m",
+                    "--port",
+                    "8000",
+                ]),
+            )
+            .file("/proc/703/stat", stat_line(703, "vllm", 5000))
+            .file("/proc/777/cmdline", cmdline(&["VLLM::EngineCore"]))
+            .file("/proc/777/stat", stat_line(777, "VLLM::EngineCor", 5100));
+        let found = discover_processes(&sys);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].endpoint, "http://127.0.0.1:8000");
+        assert_eq!(found[0].source, ServerSource::Process { pid: 703 });
+        assert_eq!(found[0].start_time, Some(5000));
     }
 
     #[test]

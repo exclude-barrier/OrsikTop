@@ -10,6 +10,7 @@ All notable changes to OrsikTop will be documented here.
 - **vLLM and SGLang fill the slot-shaped rows.** The context meter shows the shared KV pool (`KV`, tokens used / pool capacity), `AVG (LIFE)` and `TIME` show per-request prefill and decode speed from the servers' own timing metrics, `REQ (AVG)` shows the mean finished-request size, and `SLOTS` reads `batched` instead of `—`.
 - **Multi-GPU table.** Hosts with two or more GPUs get a `GPUs · N detected` table under the header (mockup A): one row per GPU with utilization, VRAM and power meters, temperature and a utilization trend, the `LLM` tag on GPUs the selected server uses, and `▸` on the GPU the detail panel shows. A click on a row switches the detail panel to that GPU. NVIDIA rows use a light NVML read (no PCIe/clock/codec queries); the detail GPU is not read twice. GPUs without metrics say so instead of showing zeroes. Single-GPU hosts keep the previous view.
 - **GPU attribution under WSL2.** WSL2's NVML lists no compute processes, so the server→GPU mapping stayed `—`. A server that holds `/dev/dxg` with the CUDA driver mapped is now attributed to the GPU when NVML sees exactly one; with several GPUs it stays unknown.
+- **Auto discovery finds vLLM and SGLang.** Local `vllm serve` / `python -m vllm.entrypoints.openai.api_server` and `python -m sglang.launch_server` processes are discovered like `llama-server` (default ports 8000 and 30000), so they no longer need `--server` and get a GPU mapping from their process.
 
 ### Changed
 
