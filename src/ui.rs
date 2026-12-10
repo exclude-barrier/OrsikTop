@@ -50,22 +50,19 @@ pub(crate) use draw::BAR_ROWS as HEADER_ROWS;
 #[cfg(test)]
 use draw::{draw_footer, footer_status};
 pub use draw::{rect_contains, refresh_controls};
-use gpu_panel::{draw_gpu, enc_dec_idle};
+use gpu_panel::draw_gpu;
 #[cfg(test)]
 use gpu_panel::{gpu_attribution_label, gpu_in_mapping};
-use history::{draw_history, draw_llm_rate_history_stacked, observe_llm_into, push_history_at};
+use history::{draw_history, observe_llm_into, push_history_at};
 #[cfg(test)]
 use history::{
     llm_rate_history_has_activity, resample_history, smooth_llm_sample_interval, trend_lines,
 };
-use llm::{
-    draw_llm, draw_llm_with, draw_slots, friendly_llm_error, llm_link_status, llm_phase,
-    metrics_unavailable_reason,
-};
+use llm::{draw_llm, friendly_llm_error, llm_link_status, metrics_unavailable_reason};
 #[cfg(test)]
 use llm::{
-    llm_last_sample_text, llm_slot_overview_line, llm_spec_row, slot_overview_entries,
-    slot_panel_lines, valid_cache_counter,
+    llm_last_sample_text, llm_phase, llm_slot_overview_line, llm_spec_row, slot_overview_entries,
+    valid_cache_counter,
 };
 use processes::{
     draw_processes, grouped_process_rows_filtered, process_row_target, take_pinned_group_rows,

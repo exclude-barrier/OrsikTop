@@ -252,6 +252,13 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
         ]),
         Line::from(""),
     ];
+    // The LOAD row drops whole trailing `LABEL value` pairs (IOW first) rather
+    // than running into the frame.
+    if let Some(load) = lines.get_mut(3) {
+        while load.width() > inner.width as usize && load.spans.len() > 2 {
+            load.spans.truncate(load.spans.len() - 2);
+        }
+    }
 
     let core_rows = (inner.height as usize).saturating_sub(lines.len() + 1);
     if system.cpu_topology.is_hybrid() && !system.cpu_topology.physical_core_groups.is_empty() {

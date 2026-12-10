@@ -10,22 +10,13 @@ use ratatui::{
 use super::history::trend_lines_scaled;
 use super::widgets::panel_block;
 use super::widgets::{
-    drop_overflowing_fields, fit_cell, fixed_data_pair, gpu_bar_width, label_span, meter_line,
-    optional_number, percent, unavailable_meter_line,
+    drop_overflowing_fields, fine_bar_spans, fit_cell, fixed_data_pair, gpu_bar_width, label_span,
+    optional_number, percent,
 };
 use super::{TimedSample, CYAN, GPU_ACCENT, MUTED, ORANGE, RED, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuStats, MappedGpu};
 use crate::gpu;
 use std::collections::VecDeque;
-
-/// Encoder/decoder utilization is idle when both are missing or below 1%.
-/// On a pure LLM card this is always the case, so the ENC/DEC row is
-/// hidden and its LIMIT pair moves to the I/O row.
-pub(super) fn enc_dec_idle(gpu: &GpuStats) -> bool {
-    let enc_idle = gpu.encoder_utilization.map(|v| v < 1.0).unwrap_or(true);
-    let dec_idle = gpu.decoder_utilization.map(|v| v < 1.0).unwrap_or(true);
-    enc_idle && dec_idle
-}
 
 /// True when the shown GPU is one the inference server is attributed to.
 ///
@@ -86,25 +77,46 @@ pub(super) fn draw_gpu(
     gpu_map: &GpuMapping,
     util_history: Option<&VecDeque<TimedSample>>,
 ) {
-    let idle = enc_dec_idle(gpu);
-    let base_title = if gpu.available {
-        format!(" GPU{} · {} ", gpu.index, gpu.name)
+    // Mockup A: `GPU0 · NVIDIA GeForce RTX 4090 · 24 GiB · PCIe Gen4 x16`,
+    // the panel name in the accent, the card in white, the specs muted.
+    let mut title = vec![Span::raw(format!(" GPU{} ", gpu.index))];
+    if gpu.available {
+        if !gpu.name.is_empty() {
+            title.push(Span::styled("· ", Style::default().fg(MUTED)));
+            title.push(Span::styled(gpu.name.clone(), Style::default().fg(WHITE)));
+        }
+        let mut specs = Vec::new();
+        if let Some(total) = gpu.memory_total_mib.filter(|total| *total > 0.0) {
+            specs.push(format!("{:.0} GiB", total / 1024.0));
+        }
+        if let (Some(gen), Some(lanes)) = (
+            gpu.pcie_link_speed_gts.and_then(pcie_generation),
+            gpu.pcie_link_width,
+        ) {
+            specs.push(format!("PCIe Gen{gen} x{lanes}"));
+        }
+        for spec in specs {
+            let lead = if title.len() > 1 { " · " } else { "· " };
+            title.push(Span::styled(
+                format!("{lead}{spec}"),
+                Style::default().fg(MUTED),
+            ));
+        }
+        if title.len() > 1 {
+            title.push(Span::raw(" "));
+        }
     } else if gpu.error.is_empty() {
-        format!(" GPU{} · unavailable ", gpu.index)
+        title.push(Span::raw("· unavailable "));
     } else {
-        format!(" GPU · {} ", gpu.error)
-    };
-    let title: Line<'static> = if gpu_in_mapping(gpu, gpu_map) {
-        Line::from(vec![
-            Span::raw(base_title),
-            Span::styled(
-                "LLM",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ),
-        ])
-    } else {
-        Line::from(Span::raw(base_title))
-    };
+        title.push(Span::raw(format!("· {} ", gpu.error)));
+    }
+    if gpu_in_mapping(gpu, gpu_map) {
+        title.push(Span::styled(
+            "LLM ",
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let title = Line::from(title);
 
     let block = panel_block(title.clone(), GPU_ACCENT);
     let inner = block.inner(area);
@@ -132,191 +144,114 @@ pub(super) fn draw_gpu(
         _ => None,
     };
     let bar_width = gpu_bar_width(inner.width);
+    let power_tint = power_pct.map(power_color).unwrap_or(MUTED);
+    let vram_tint = vram_pct.map(vram_color).unwrap_or(WHITE);
 
+    let used_text = match (gpu.memory_used_mib, gpu.memory_total_mib) {
+        (Some(used), Some(total)) => format!("{:.1} / {:.1} GiB", used / 1024.0, total / 1024.0),
+        _ => "—".to_string(),
+    };
     let draw_text = match (gpu.power_w, gpu.power_limit_w) {
-        (Some(power), Some(limit)) => format!("{power:.0}/{limit:.0} W"),
+        (Some(power), Some(limit)) => format!("{power:.0} / {limit:.0} W"),
         (Some(power), None) => format!("{power:.0} W"),
         _ => "—".to_string(),
     };
-    let temp_text = optional_number(gpu.temperature_c, 0, "°C");
-    let fan_text = optional_number(gpu.fan_percent, 0, "%");
-    let core_text = optional_number(gpu.graphics_clock_mhz, 0, " MHz");
-    let vclk_text = optional_number(gpu.memory_clock_mhz, 0, " MHz");
-    let power_tint = power_pct.map(power_color).unwrap_or(MUTED);
-    let io_suffix = || {
-        let mut suffix = vec![
-            fixed_data_pair(
-                "MEMCTRL",
-                optional_number(gpu.memory_utilization, 0, "%"),
-                WHITE,
-                17,
-            ),
-            fixed_data_pair(
-                "PCIe RX",
-                optional_number(gpu.pcie_rx_mb_s, 1, " MB/s"),
-                WHITE,
-                22,
-            ),
-            fixed_data_pair(
-                "TX",
-                optional_number(gpu.pcie_tx_mb_s, 1, " MB/s"),
-                WHITE,
-                18,
-            ),
-        ];
-        if idle {
-            suffix.push(fixed_data_pair(
-                "LIMIT",
-                gpu.limit_reason.clone(),
-                limit_reason_color(&gpu.limit_reason),
-                20,
-            ));
-        }
-        suffix
-    };
-
-    let gpu_row = match gpu.utilization {
-        Some(utilization) => meter_line(
-            "GPU",
-            utilization,
-            bar_width,
-            GPU_ACCENT,
-            format!("{:>3.0}%", utilization),
-            vec![
-                fixed_data_pair("CORE", core_text, WHITE, 21),
-                fixed_data_pair("PSTATE", gpu.pstate.clone(), WHITE, 16),
-            ],
-        ),
-        None => unavailable_meter_line(
-            "GPU",
-            bar_width,
-            vec![
-                fixed_data_pair("CORE", core_text, WHITE, 21),
-                fixed_data_pair("PSTATE", gpu.pstate.clone(), WHITE, 16),
-            ],
-        ),
-    };
-    let used_text = match (gpu.memory_used_mib, gpu.memory_total_mib) {
-        (Some(used), Some(total)) => {
-            format!("{:.1}/{:.1} GiB", used / 1024.0, total / 1024.0)
-        }
+    let util_text = gpu
+        .utilization
+        .map_or_else(|| "—".to_string(), |value| format!("{value:.0} %"));
+    let io_pct = gpu::pcie_utilization_pct(
+        gpu.pcie_rx_mb_s,
+        gpu.pcie_tx_mb_s,
+        gpu.pcie_link_speed_gts,
+        gpu.pcie_link_width,
+    );
+    let io_text = match (gpu.pcie_rx_mb_s, gpu.pcie_tx_mb_s) {
+        (Some(rx), Some(tx)) => format!("{} / {} MB/s", compact_mb(rx), compact_mb(tx)),
         _ => "—".to_string(),
     };
-    let vram_tint = vram_pct.map(vram_color).unwrap_or(MUTED);
-    let vram_row = match vram_pct {
-        Some(pct) => meter_line(
-            "VRAM",
-            pct,
-            bar_width,
-            vram_tint,
-            format!("{:>3.0}%", pct),
-            vec![
-                fixed_data_pair("USED", used_text, vram_tint, 25),
-                fixed_data_pair("VCLK", vclk_text, WHITE, 20),
-            ],
-        ),
-        None => unavailable_meter_line(
-            "VRAM",
-            bar_width,
-            vec![
-                fixed_data_pair("USED", used_text, vram_tint, 25),
-                fixed_data_pair("VCLK", vclk_text, WHITE, 20),
-            ],
-        ),
+    let enc_dec = |value: Option<f64>| match value {
+        Some(value) if value >= 1.0 => format!("{value:.0} %"),
+        Some(_) => "idle".to_string(),
+        None => "—".to_string(),
     };
-    let power_row = match power_pct {
-        Some(pct) => meter_line(
-            "PWR",
-            pct,
-            bar_width,
-            power_tint,
-            format!("{:>3.0}%", pct),
-            vec![
-                fixed_data_pair("DRAW", draw_text, power_tint, 21),
-                fixed_data_pair(
-                    "TEMP",
-                    temp_text,
-                    gpu.temperature_c.map(temperature_color).unwrap_or(MUTED),
-                    16,
-                ),
-                fixed_data_pair("FAN", fan_text, WHITE, 13),
-            ],
-        ),
-        None => unavailable_meter_line(
-            "PWR",
-            bar_width,
-            vec![
-                fixed_data_pair("DRAW", draw_text, power_tint, 21),
-                fixed_data_pair(
-                    "TEMP",
-                    temp_text,
-                    gpu.temperature_c.map(temperature_color).unwrap_or(MUTED),
-                    16,
-                ),
-                fixed_data_pair("FAN", fan_text, WHITE, 13),
-            ],
-        ),
-    };
-    let mut lines = vec![
-        gpu_row,
-        vram_row,
-        power_row,
-        match gpu::pcie_utilization_pct(
-            gpu.pcie_rx_mb_s,
-            gpu.pcie_tx_mb_s,
-            gpu.pcie_link_speed_gts,
-            gpu.pcie_link_width,
-        ) {
-            Some(pct) => meter_line(
-                "I/O",
-                pct,
-                bar_width,
-                GPU_ACCENT,
-                if pct > 0.0 && pct < 1.0 {
-                    " <1%".to_string()
-                } else {
-                    format!("{:>3.0}%", pct)
-                },
-                io_suffix(),
-            ),
-            None => {
-                let mut spans = vec![
-                    label_span(" I/O    "),
-                    Span::styled(
-                        format!("{:<width$}", " \u{2014}", width = bar_width + 11),
-                        Style::default().fg(MUTED),
-                    ),
-                ];
-                spans.extend(io_suffix());
-                Line::from(spans)
-            }
-        },
-    ];
+    let temp_color = gpu.temperature_c.map(temperature_color).unwrap_or(MUTED);
 
-    if !idle {
-        lines.push(Line::from(vec![
-            label_span("        "),
-            Span::raw(" ".repeat(bar_width + 7)),
-            fixed_data_pair(
-                "ENC",
-                optional_number(gpu.encoder_utilization, 0, "%"),
-                WHITE,
-                11,
-            ),
-            fixed_data_pair(
-                "DEC",
-                optional_number(gpu.decoder_utilization, 0, "%"),
-                WHITE,
-                11,
-            ),
-            fixed_data_pair(
-                "LIMIT",
-                gpu.limit_reason.clone(),
-                limit_reason_color(&gpu.limit_reason),
-                20,
-            ),
-        ]));
-    }
+    let mut lines = vec![
+        gpu_meter(
+            " UTIL  ",
+            "GPU",
+            gpu.utilization,
+            bar_width,
+            util_text,
+            WHITE,
+            vec![
+                fixed_data_pair(
+                    "TEMP",
+                    optional_number(gpu.temperature_c, 0, " °C"),
+                    temp_color,
+                    20,
+                ),
+                fixed_data_pair("FAN", optional_number(gpu.fan_percent, 0, " %"), WHITE, 18),
+            ],
+        ),
+        gpu_meter(
+            " VRAM  ",
+            "VRAM",
+            vram_pct,
+            bar_width,
+            used_text,
+            vram_tint,
+            vec![
+                fixed_data_pair(
+                    "CLOCK",
+                    optional_number(gpu.graphics_clock_mhz, 0, " MHz"),
+                    WHITE,
+                    20,
+                ),
+                fixed_data_pair(
+                    "MEM",
+                    optional_number(gpu.memory_clock_mhz, 0, " MHz"),
+                    WHITE,
+                    18,
+                ),
+            ],
+        ),
+        gpu_meter(
+            " POWER ",
+            "PWR",
+            power_pct,
+            bar_width,
+            draw_text,
+            power_tint,
+            vec![
+                fixed_data_pair("ENC", enc_dec(gpu.encoder_utilization), MUTED, 20),
+                fixed_data_pair("DEC", enc_dec(gpu.decoder_utilization), MUTED, 18),
+            ],
+        ),
+        gpu_meter(
+            " PCIe  ",
+            "I/O",
+            io_pct,
+            bar_width,
+            io_text,
+            WHITE,
+            vec![
+                fixed_data_pair("PSTATE", gpu.pstate.clone(), WHITE, 20),
+                fixed_data_pair(
+                    "LIMIT",
+                    gpu.limit_reason.clone(),
+                    limit_reason_color(&gpu.limit_reason),
+                    18,
+                ),
+                fixed_data_pair(
+                    "MEMCTRL",
+                    optional_number(gpu.memory_utilization, 0, " %"),
+                    WHITE,
+                    18,
+                ),
+            ],
+        ),
+    ];
 
     lines.truncate(inner.height as usize);
     let lines: Vec<Line<'static>> = lines
@@ -350,6 +285,57 @@ pub(super) fn draw_gpu(
             );
         }
     }
+}
+
+/// One GPU reading: label, thin meter (`—` when the driver reports none),
+/// the value in a fixed column and the trailing data pairs.
+fn gpu_meter(
+    label: &'static str,
+    key: &str,
+    percent: Option<f64>,
+    width: usize,
+    value: String,
+    value_color: Color,
+    suffix: Vec<Span<'static>>,
+) -> Line<'static> {
+    let mut spans = vec![label_span(label)];
+    match percent {
+        Some(pct) => spans.extend(fine_bar_spans(key, pct, width, GPU_ACCENT)),
+        None => spans.push(Span::styled(
+            format!("{:<width$}", " —"),
+            Style::default().fg(MUTED),
+        )),
+    }
+    spans.push(Span::styled(
+        format!("  {value:<17}"),
+        Style::default().fg(value_color),
+    ));
+    spans.extend(suffix);
+    Line::from(spans)
+}
+
+/// MB/s with one decimal below 100, whole numbers above.
+fn compact_mb(value: f64) -> String {
+    if value < 100.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+/// PCIe generation from the link speed in GT/s (2.5 → Gen1 … 64 → Gen6).
+pub(super) fn pcie_generation(speed_gts: f64) -> Option<u32> {
+    [
+        (2.5, 1),
+        (5.0, 2),
+        (8.0, 3),
+        (16.0, 4),
+        (32.0, 5),
+        (64.0, 6),
+    ]
+    .iter()
+    .find(|(gts, _)| (speed_gts - gts).abs() < 0.5)
+    .map(|(_, gen)| *gen)
 }
 
 pub(super) fn temperature_color(celsius: f64) -> Color {

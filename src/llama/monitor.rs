@@ -17,7 +17,7 @@ use super::{
     speculative_config, CachedProps, JsonOutcome, LlamaMonitor, LlmStats, LocalSpeculativeConfig,
     MetricsFormat, MetricsOutcome, ParsedMetrics, PreviousMetricCounters, PreviousSlotCounters,
     SlotCounter, SpeculativeConfig, LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH,
-    SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
+    SLOT_STALL_HOLD, SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
 };
 
 impl LlamaMonitor {
@@ -618,21 +618,40 @@ impl LlamaMonitor {
     /// live throughput `(prompt_tps, generation_tps)`. Each element is `None`
     /// when it cannot be derived safely; the caller then uses the aggregated
     /// `/metrics` value for that dimension.
-    fn update_live_slot_throughput(
+    pub(super) fn update_live_slot_throughput(
         &mut self,
         slots: Vec<SlotCounter>,
         now: Instant,
     ) -> (Option<f64>, Option<f64>) {
+        let mut held = false;
         let live = match self.previous_slots.at {
             Some(previous_at) => {
-                let seconds = now.saturating_duration_since(previous_at).as_secs_f64();
-                slot_delta_tps(&self.previous_slots.slots, &slots, seconds)
+                let elapsed = now.saturating_duration_since(previous_at);
+                let live =
+                    slot_delta_tps(&self.previous_slots.slots, &slots, elapsed.as_secs_f64());
+                // llama.cpp answers /slots while a decode runs and advances
+                // the counters only when a chunk finishes. With a long prompt
+                // or a deep context one chunk outlasts several samples, so a
+                // busy slot reports zero deltas between chunks. Keep the old
+                // baseline then: the next moving sample averages over the
+                // whole chunk instead of alternating 0 and a spike.
+                held = live == (Some(0.0), Some(0.0))
+                    && elapsed < SLOT_STALL_HOLD
+                    && slots.iter().any(|slot| slot.processing == Some(true));
+                live
             }
             None => (None, None),
         };
+        if held {
+            return match self.previous_slots.live {
+                (None, None) => live,
+                previous => previous,
+            };
+        }
 
         self.previous_slots.at = Some(now);
         self.previous_slots.slots = slots;
+        self.previous_slots.live = live;
         live
     }
 
