@@ -713,7 +713,16 @@ pub(super) fn process_group_line_compact(
 ) -> Line<'static> {
     let program_width = columns.program_width(width);
     let arrow = if expanded { "▾" } else { "▸" };
-    let program = fit_cell(&format!("{arrow} ×{count} {program}"), program_width);
+    // Mockup A: `▸ bash ×6`. The count is never cut; a long name is.
+    let count_text = format!(" ×{count}");
+    let name_width = program_width.saturating_sub(2 + count_text.chars().count());
+    let program = fit_cell(
+        &format!(
+            "{arrow} {}{count_text}",
+            fit_cell(program, name_width).trim_end()
+        ),
+        program_width,
+    );
     let cpu = process_cpu_color(cpu_pct);
     let marker = if selected { "›" } else { " " };
 

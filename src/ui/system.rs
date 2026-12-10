@@ -238,8 +238,21 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
                     MUTED
                 },
             ),
-            label_span("  "),
-            value_span(&temperature, temperature_tint),
+            // An unknown temperature next to an unknown power reads as a
+            // stray dash: only a real reading is shown.
+            label_span(if system.cpu_temperature_c.is_some() {
+                "  "
+            } else {
+                ""
+            }),
+            value_span(
+                if system.cpu_temperature_c.is_some() {
+                    &temperature
+                } else {
+                    ""
+                },
+                temperature_tint,
+            ),
             label_span("  IOW "),
             value_span(
                 &io_wait,
