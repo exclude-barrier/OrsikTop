@@ -21,7 +21,7 @@ use crate::domain::{
 };
 use crate::drm::DrmSamplerState;
 use crate::gpu::new_gpu_provider;
-use crate::gpu_map::{nvml_compute_gpus, process_render_gpus};
+use crate::gpu_map::{nvml_compute_gpus, process_render_gpus, wsl_cuda_gpu};
 use crate::llama::LlmStats;
 use crate::providers::nvidia::{discover_mig_children, init_nvml, sample_process_vram};
 use crate::system::RealSys;
@@ -148,11 +148,17 @@ pub(super) fn spawn_fast_worker(
                         let render = process_render_gpus(&RealSys, expected.pid, &static_gpus);
                         let nvml =
                             nvml_compute_gpus(nvml_handle.as_ref(), expected.pid, &mig_children);
+                        // WSL2 reports no NVML compute processes; only then
+                        // look for the paravirtualized CUDA evidence.
+                        let wsl = (render.is_empty() && nvml.is_empty())
+                            .then(|| wsl_cuda_gpu(&RealSys, nvml_handle.as_ref(), expected.pid))
+                            .flatten();
                         gpu_map = map_server_identity(
                             expected,
                             current_start,
                             render,
                             nvml,
+                            wsl,
                             &static_gpus,
                         );
                     } else {

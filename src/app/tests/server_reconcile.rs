@@ -281,7 +281,14 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
     // --- Select A → GPU 1. ---
     publish(&selected, &mut mapping_generation, &mut snapshot);
     let generation_a = mapping_generation;
-    let map_a = map_server_identity(ident_a, Some(1), evidence_a.clone(), Vec::new(), &gpus);
+    let map_a = map_server_identity(
+        ident_a,
+        Some(1),
+        evidence_a.clone(),
+        Vec::new(),
+        None,
+        &gpus,
+    );
     assert!(matches!(map_a, GpuMapping::Single(_)), "A maps to one GPU");
     apply_fast_snapshot(
         &mut snapshot,
@@ -321,7 +328,14 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
 
     // B's valid snapshot → GPU 2.
     let generation_b = mapping_generation;
-    let map_b = map_server_identity(ident_b, Some(1), evidence_b.clone(), Vec::new(), &gpus);
+    let map_b = map_server_identity(
+        ident_b,
+        Some(1),
+        evidence_b.clone(),
+        Vec::new(),
+        None,
+        &gpus,
+    );
     assert!(matches!(map_b, GpuMapping::Single(_)), "B maps to one GPU");
     apply_fast_snapshot(
         &mut snapshot,
@@ -383,7 +397,7 @@ fn reused_pid_with_a_new_start_time_gets_no_gpu_mapping() {
     // the PID. GPU evidence is present, but it must not be attributed to
     // the earlier server — the mapping is invalid immediately, not only
     // after the next resync.
-    let stale = map_server_identity(old, Some(2000), evidence.clone(), Vec::new(), &gpus);
+    let stale = map_server_identity(old, Some(2000), evidence.clone(), Vec::new(), None, &gpus);
     assert!(
         !matches!(stale, GpuMapping::Single(_) | GpuMapping::Multi(_)),
         "reused PID must not map to the earlier server: {stale:?}"
@@ -391,7 +405,7 @@ fn reused_pid_with_a_new_start_time_gets_no_gpu_mapping() {
     assert!(stale.is_empty(), "expected no attribution, got {stale:?}");
 
     // An unreadable start time is also untrusted.
-    let unreadable = map_server_identity(old, None, evidence.clone(), Vec::new(), &gpus);
+    let unreadable = map_server_identity(old, None, evidence.clone(), Vec::new(), None, &gpus);
     assert!(
         unreadable.is_empty(),
         "expected no attribution: {unreadable:?}"
@@ -400,7 +414,7 @@ fn reused_pid_with_a_new_start_time_gets_no_gpu_mapping() {
     // When discovery reports the genuine new llama.cpp process (same PID,
     // new start time), the mapping is re-enabled for it.
     let new = ident(4242, 2000);
-    let fresh = map_server_identity(new, Some(2000), evidence, Vec::new(), &gpus);
+    let fresh = map_server_identity(new, Some(2000), evidence, Vec::new(), None, &gpus);
     assert!(
         matches!(fresh, GpuMapping::Single(_)),
         "a genuine new server must map again: {fresh:?}"

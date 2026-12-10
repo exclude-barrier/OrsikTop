@@ -147,11 +147,18 @@ pub(super) fn draw_llm_with(
         context_used,
         llm.context_size,
     );
+    // Continuous-batching servers (vLLM, SGLang) have no slots: they share one
+    // KV pool, whose occupancy is shown instead and labelled as such.
+    let batch_backend = matches!(
+        llm.backend,
+        crate::domain::ServerBackend::Vllm | crate::domain::ServerBackend::Sglang
+    ) && !llm.slots_available;
+    let context_label = if llm.context_is_kv_pool { "KV" } else { "CTX" };
     // An unknown occupancy or capacity renders the meter as unavailable (`—`),
     // never as a fabricated `0.0%`; a known zero stays a real `0.0%`.
     let context_line = if context_used.is_some() && llm.context_size > 0 {
         meter_line(
-            "CTX",
+            context_label,
             context_pct,
             context_bar,
             context_color(context_pct),
@@ -159,7 +166,7 @@ pub(super) fn draw_llm_with(
             context_suffix,
         )
     } else {
-        unavailable_meter_line("CTX", context_bar, context_suffix)
+        unavailable_meter_line(context_label, context_bar, context_suffix)
     };
     let slots = if llm.slots_available && llm.unknown_slots > 0 {
         format!("—/{}", llm.slot_count)
@@ -167,6 +174,10 @@ pub(super) fn draw_llm_with(
         format!("{}/{}", llm.busy_slots, llm.slot_count)
     } else if llm.props_slot_count > 0 {
         format!("—/{}", llm.props_slot_count)
+    } else if batch_backend {
+        // Not a missing value: the server batches requests dynamically and
+        // has no fixed slots. RUN/WAIT on the same row carry the load.
+        "batched".to_string()
     } else {
         "—".to_string()
     };
@@ -213,13 +224,29 @@ pub(super) fn draw_llm_with(
         || "— tok/s".to_string(),
         |value| format!("{value:.1} tok/s"),
     );
-    let request_pp = match (llm.busy_slots > 0, llm.request_prompt_tokens) {
-        (true, Some(tokens)) => format!("{} tok", grouped_u64(tokens)),
-        _ => "— tok".to_string(),
+    // A batching server has no "current request" of a slot; the row shows the
+    // mean size of finished requests instead, and its label says so.
+    let average_tokens = |value: Option<f64>| {
+        value.map_or_else(
+            || "— tok".to_string(),
+            |value| format!("{} tok", grouped_u64(value.round() as u64)),
+        )
     };
-    let request_tg = match (llm.busy_slots > 0, llm.request_generated_tokens) {
-        (true, Some(tokens)) => format!("{} tok", grouped_u64(tokens)),
-        _ => "— tok".to_string(),
+    let request_pp = if batch_backend {
+        average_tokens(llm.request_avg_prompt_tokens)
+    } else {
+        match (llm.busy_slots > 0, llm.request_prompt_tokens) {
+            (true, Some(tokens)) => format!("{} tok", grouped_u64(tokens)),
+            _ => "— tok".to_string(),
+        }
+    };
+    let request_tg = if batch_backend {
+        average_tokens(llm.request_avg_generated_tokens)
+    } else {
+        match (llm.busy_slots > 0, llm.request_generated_tokens) {
+            (true, Some(tokens)) => format!("{} tok", grouped_u64(tokens)),
+            _ => "— tok".to_string(),
+        }
     };
     let total_pp = llm.prompt_total.map_or_else(
         || "— tok".to_string(),
@@ -315,7 +342,11 @@ pub(super) fn draw_llm_with(
     let kpi_labels = Line::from(vec![
         kpi_label("DECODE"),
         kpi_label("PREFILL"),
-        kpi_label("CONTEXT"),
+        kpi_label(if llm.context_is_kv_pool {
+            "KV CACHE"
+        } else {
+            "CONTEXT"
+        }),
         kpi_label("STATE"),
     ]);
     let kpi_values = Line::from(vec![
@@ -418,7 +449,11 @@ pub(super) fn draw_llm_with(
             ),
         ],
         vec![
-            label_span(" REQUEST    "),
+            label_span(if batch_backend {
+                " REQ (AVG)  "
+            } else {
+                " REQUEST    "
+            }),
             llm_metric_cell(&request_pp, metric_width, request_color, false),
             llm_metric_cell(&request_tg, metric_width, request_color, false),
         ],

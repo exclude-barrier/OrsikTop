@@ -279,6 +279,67 @@ pub fn map_server_gpus(
     }
 }
 
+/// Like [`map_server_gpus`] for a verified local process, with the WSL2 CUDA
+/// evidence of [`wsl_cuda_gpu`] as a last resort. It only decides a mapping
+/// that would otherwise be `Unknown`; render-node or NVML evidence always wins.
+pub fn map_server_gpus_with_wsl(
+    render: Vec<DeviceId>,
+    nvml: Vec<DeviceId>,
+    wsl: Option<DeviceId>,
+    gpus: &[DiscoveredGpu],
+) -> GpuMapping {
+    match (map_server_gpus(true, render, nvml, gpus), wsl) {
+        (GpuMapping::Unknown, Some(device)) => {
+            let discovered = gpus.iter().find(|g| g.device_id.key() == device.key());
+            GpuMapping::Single(MappedGpu {
+                name: discovered.map(|g| g.card.clone()).unwrap_or_default(),
+                vendor: GpuVendor::Nvidia,
+                evidence: GpuEvidence::WslCuda,
+                device,
+            })
+        }
+        (mapping, _) => mapping,
+    }
+}
+
+/// True when `pid` is a CUDA client under WSL2: it holds `/dev/dxg` (the
+/// paravirtualized GPU) open and has the WSL `libcuda` mapped. WSL2's NVML
+/// does not list per-process compute clients, so this is the only process
+/// evidence there.
+pub fn process_uses_wsl_cuda<S: Sys>(sys: &S, pid: u32) -> bool {
+    let proc_dir = Path::new("/proc").join(pid.to_string());
+    let fd_dir = proc_dir.join("fd");
+    let holds_dxg = sys.read_dir_names(&fd_dir).is_some_and(|names| {
+        names
+            .iter()
+            .any(|name| sys.symlink_target(&fd_dir.join(name)).as_deref() == Some("/dev/dxg"))
+    });
+    holds_dxg
+        && sys
+            .read_to_string_lossy(&proc_dir.join("maps"))
+            .is_some_and(|maps| maps.lines().any(|line| line.contains("/libcuda.so")))
+}
+
+/// The GPU a WSL2 CUDA process runs on, when that is unambiguous: the process
+/// passes [`process_uses_wsl_cuda`] and NVML sees exactly one GPU. With more
+/// than one GPU the device cannot be told apart, so there is no evidence.
+pub fn wsl_cuda_gpu<S: Sys>(sys: &S, nvml: Option<&Nvml>, pid: u32) -> Option<DeviceId> {
+    let nvml = nvml?;
+    if nvml.device_count().ok()? != 1 || !process_uses_wsl_cuda(sys, pid) {
+        return None;
+    }
+    let device = nvml.device_by_index(0).ok()?;
+    let id = DeviceId::new(
+        device
+            .pci_info()
+            .ok()
+            .map(|pci| normalize_pci_bdf(&pci.bus_id))
+            .filter(|id| !id.is_empty()),
+        device.uuid().ok().filter(|u| !u.is_empty()),
+    );
+    (!id.key().is_empty()).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,5 +801,62 @@ mod tests {
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].key(), "0000:41:00.0");
         assert_eq!(devices[1].key(), "MIG-GPU-parent/1/0");
+    }
+
+    fn wsl_process(sys: &mut FixtureSys, pid: u32, dxg: bool, maps: &str) {
+        let fd = format!("/proc/{pid}/fd");
+        sys.dir_entry(&fd, "0", false, true)
+            .symlink(&format!("{fd}/0"), "/dev/null")
+            .dir_entry(&fd, "3", false, true)
+            .symlink(
+                &format!("{fd}/3"),
+                if dxg { "/dev/dxg" } else { "/dev/dxgx" },
+            )
+            .file(&format!("/proc/{pid}/maps"), maps);
+    }
+
+    const WSL_MAPS: &str = "7f00-7f10 r-xp 0 00:00 1 /usr/lib/wsl/lib/libcuda.so.1\n";
+
+    #[test]
+    fn wsl_cuda_needs_dxg_and_the_cuda_driver() {
+        let mut sys = FixtureSys::default();
+        wsl_process(&mut sys, 10, true, WSL_MAPS);
+        wsl_process(&mut sys, 11, false, WSL_MAPS);
+        wsl_process(
+            &mut sys,
+            12,
+            true,
+            "7f00-7f10 r-xp 0 00:00 1 /usr/lib/libc.so.6\n",
+        );
+        assert!(process_uses_wsl_cuda(&sys, 10));
+        assert!(!process_uses_wsl_cuda(&sys, 11));
+        assert!(!process_uses_wsl_cuda(&sys, 12));
+        // An unreadable process is no evidence.
+        assert!(!process_uses_wsl_cuda(&sys, 99));
+    }
+
+    #[test]
+    fn wsl_evidence_only_decides_an_otherwise_unknown_mapping() {
+        let gpus = gpu_list(&["0000:01:00.0", "0000:02:00.0"]);
+        let wsl = DeviceId::new(Some("0000:01:00.0".into()), Some("GPU-x".into()));
+        let mapping = map_server_gpus_with_wsl(vec![], vec![], Some(wsl.clone()), &gpus);
+        let GpuMapping::Single(device) = mapping else {
+            panic!("expected a single WSL mapping, got {mapping:?}");
+        };
+        assert_eq!(device.evidence, GpuEvidence::WslCuda);
+        assert_eq!(device.key(), "0000:01:00.0");
+
+        let nvml = vec![DeviceId::new(Some("0000:02:00.0".into()), None)];
+        let mapping = map_server_gpus_with_wsl(vec![], nvml, Some(wsl), &gpus);
+        let GpuMapping::Single(device) = mapping else {
+            panic!("expected the NVML mapping, got {mapping:?}");
+        };
+        assert_eq!(device.evidence, GpuEvidence::NvmlCompute);
+        assert_eq!(device.key(), "0000:02:00.0");
+
+        assert_eq!(
+            map_server_gpus_with_wsl(vec![], vec![], None, &gpus),
+            GpuMapping::Unknown
+        );
     }
 }
