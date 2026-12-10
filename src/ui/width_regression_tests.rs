@@ -411,16 +411,8 @@ fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
         ctx.ends_with("78,800 / 1,048,576 tok"),
         "the CTX row must end with the complete pair, got: {ctx:?}"
     );
-    // The model name itself is not split: all 12 CJK characters stay visible
-    // in the panel. (The TestBackend buffer writes wide characters as one
-    // symbol per cell with an empty following cell, hence the comparison
-    // without whitespace.)
-    let joined_rows = rows.join("");
-    let stripped: String = joined_rows.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(
-        stripped.contains("日本語モデル名前テスト"),
-        "the CJK model name must stay fully visible, got:\n{text}"
-    );
+    // The model name lives in the header; the panel title carries the phase.
+    assert!(rows[0].contains("LLM INFERENCE"), "{text}");
 }
 
 #[test]
@@ -452,23 +444,8 @@ fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
         !ctx.contains("tok"),
         "the unit may be dropped completely, got: {ctx:?}"
     );
-    // No character of the model name is split by a row boundary: the model
-    // name sits in the panel title and contains whole characters only (the
-    // buffer yields exactly one symbol per cell; a split character would
-    // leave a gap or a replacement character).
-    let model_row = rows
-        .iter()
-        .find(|row| row.contains("LLM"))
-        .expect("title row with the model name is missing");
-    assert!(
-        !model_row.contains('\u{FFFD}') && !model_row.contains('?'),
-        "MODEL row shows a replacement character (split character?): {model_row:?}"
-    );
-    // The complete name stays in the panel (buffer: one symbol per cell,
-    // following cell empty -> comparison without whitespace).
-    let stripped: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(
-        stripped.contains("日本語モデル名前テスト"),
-        "the CJK model name must stay fully visible, got:\n{text}"
-    );
+    // The model name lives in the header; the narrow title keeps the phase
+    // whole and leaves out the slot count instead of cutting a word.
+    assert!(rows[0].contains("LLM INFERENCE"), "{text}");
+    assert!(!rows[0].contains("slot"), "{text}");
 }

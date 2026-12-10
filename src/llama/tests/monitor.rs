@@ -1368,3 +1368,49 @@ fn sglang_prefill_detects_a_rank_reset_hidden_by_the_total() {
         None
     );
 }
+
+#[test]
+fn busy_slot_between_decode_chunks_keeps_the_chunk_rate() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let slot = |prompt: u64| {
+        vec![SlotCounter {
+            slot_id: Some(0),
+            task_id: Some(7),
+            processing: Some(true),
+            prompt_processed: Some(prompt),
+            decoded: Some(0),
+        }]
+    };
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(0), at(0)),
+        (None, None)
+    );
+    // One 2048-token chunk finished after 1 s.
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(2048), at(1000)),
+        (Some(2048.0), Some(0.0))
+    );
+    // Samples inside the next chunk see no movement: the chunk rate holds
+    // instead of a fabricated 0 tok/s.
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(2048), at(1250)),
+        (Some(2048.0), Some(0.0))
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(2048), at(1500)),
+        (Some(2048.0), Some(0.0))
+    );
+    // The next chunk lands after 2 s: averaged over the whole chunk.
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(4096), at(3000)),
+        (Some(1024.0), Some(0.0))
+    );
+    // A slot stuck longer than the hold window reports zero again.
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(4096), at(9000)),
+        (Some(0.0), Some(0.0))
+    );
+}

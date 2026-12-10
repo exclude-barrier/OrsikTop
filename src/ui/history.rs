@@ -72,38 +72,6 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
     );
 }
 
-/// DECODE above PREFILL, each a full-width lane: the THROUGHPUT panel of the
-/// inference-first layout.
-pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state: &UiState) {
-    let lanes = [
-        HistoryLane::rate(
-            "DECODE",
-            &state.llm_history.decode,
-            state.llm_history.last_observed_at,
-            LLM_ACCENT,
-            0,
-        ),
-        HistoryLane::rate(
-            "PREFILL",
-            &state.llm_history.prefill,
-            state.llm_history.last_observed_at,
-            LLM_ACCENT,
-            1,
-        ),
-    ];
-    let half = area.height / 2;
-    draw_history_lane(
-        frame,
-        Rect::new(area.x, area.y, area.width, half),
-        &lanes[0],
-    );
-    draw_history_lane(
-        frame,
-        Rect::new(area.x, area.y + half, area.width, area.height - half),
-        &lanes[1],
-    );
-}
-
 pub(super) fn draw_llm_rate_history_column(
     frame: &mut Frame,
     area: Rect,
@@ -251,12 +219,17 @@ pub(super) fn draw_history(
         .iter()
         .filter(|lane| lane.priority <= cutoff)
         .collect();
+    // Spread the rows over all lanes so the pane is filled to the bottom
+    // (mockup A); the first lanes take the remainder.
     let lane_height = inner.height as usize / visible.len();
+    let remainder = inner.height as usize % visible.len();
 
+    let mut y = inner.y;
     for (index, lane) in visible.iter().enumerate() {
-        let y = inner.y + (index * lane_height) as u16;
-        let rect = Rect::new(inner.x, y, inner.width, lane_height as u16);
+        let height = (lane_height + usize::from(index < remainder)) as u16;
+        let rect = Rect::new(inner.x, y, inner.width, height);
         draw_history_lane(frame, rect, lane);
+        y += height;
     }
 }
 

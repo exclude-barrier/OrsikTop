@@ -682,21 +682,6 @@ fn io_row_renders_meter_or_dash_placeholder_at_fixed_width() {
 }
 
 #[test]
-fn enc_dec_idle_detects_missing_or_sub_percent_utilization() {
-    let gpu = |enc: Option<f64>, dec: Option<f64>| GpuStats {
-        encoder_utilization: enc,
-        decoder_utilization: dec,
-        ..GpuStats::default()
-    };
-
-    assert!(enc_dec_idle(&gpu(None, None)));
-    assert!(enc_dec_idle(&gpu(Some(0.0), Some(0.0))));
-    assert!(enc_dec_idle(&gpu(Some(0.5), None)));
-    assert!(!enc_dec_idle(&gpu(Some(1.0), None)));
-    assert!(!enc_dec_idle(&gpu(None, Some(5.0))));
-}
-
-#[test]
 fn small_hybrid_box_keeps_the_full_view_with_the_minibar() {
     // Regression: a 4P+4E Core Ultra (the 288V) allocated
     // `system_panel_height` = 14 → inner 12, which the old hard-coded
@@ -1097,8 +1082,8 @@ fn gpu_panel_renders_pwr_unavailable_without_power_telemetry() {
     };
     let text = render_gpu_panel(&gpu, 80, 8);
     assert!(
-        text.contains("PWR"),
-        "PWR row must still render, got:\n{text}"
+        text.contains("POWER"),
+        "POWER row must still render, got:\n{text}"
     );
     assert!(
         !text.contains("0%"),
@@ -1123,7 +1108,7 @@ fn gpu_panel_renders_pwr_meter_when_power_is_reported() {
     };
     let text = render_gpu_panel(&gpu, 80, 8);
     assert!(
-        text.contains("PWR") && text.contains("33%"),
+        text.contains("POWER") && text.contains("150 / 450 W") && text.contains("━╸"),
         "PWR meter must render the real percentage, got:\n{text}"
     );
 }
@@ -1301,9 +1286,11 @@ fn render_gpu_panel(gpu: &GpuStats, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn gpu_io_shows_positive_pcie_traffic_below_one_percent() {
+fn gpu_pcie_row_shows_rx_tx_traffic_and_link_generation() {
     let mut gpu = GpuStats {
         available: true,
+        name: "RTX 5090".to_string(),
+        memory_total_mib: Some(32_768.0),
         pcie_rx_mb_s: Some(56.5),
         pcie_tx_mb_s: Some(33.7),
         pcie_link_speed_gts: Some(32.0),
@@ -1311,16 +1298,15 @@ fn gpu_io_shows_positive_pcie_traffic_below_one_percent() {
         ..Default::default()
     };
     let text = render_gpu_panel(&gpu, 150, 6);
-    assert!(text.contains("<1%"), "{text}");
+    assert!(
+        text.contains("GPU0 · RTX 5090 · 32 GiB · PCIe Gen5 x16"),
+        "{text}"
+    );
+    assert!(text.contains("56.5 / 33.7 MB/s"), "{text}");
 
-    gpu.pcie_rx_mb_s = Some(0.0);
-    gpu.pcie_tx_mb_s = Some(0.0);
+    gpu.pcie_rx_mb_s = None;
     let text = render_gpu_panel(&gpu, 150, 6);
-    assert!(text.contains(" 0%") && !text.contains("<1%"), "{text}");
-
-    gpu.pcie_rx_mb_s = Some(56.5);
-    gpu.pcie_link_width = None;
-    assert!(!render_gpu_panel(&gpu, 150, 6).contains("<1%"));
+    assert!(!text.contains("MB/s"), "{text}");
 }
 
 #[test]
@@ -1352,77 +1338,13 @@ fn server_strip_shows_each_server_state_and_collapses_overflow() {
     assert!(narrow.chars().count() <= 60, "{narrow}");
 }
 
-/// A connected two-slot server: slot 0 busy and supplying the CTX row.
-fn two_slot_llm() -> LlmStats {
-    LlmStats {
-        connected: true,
-        metrics_available: true,
-        model: "Qwen3.8-27B-UD-Q4_K_M".to_string(),
-        slots_available: true,
-        slot_count: 2,
-        busy_slots: 1,
-        context_slot_id: Some(0),
-        slot_overview: vec![
-            LlmSlotInfo {
-                id: 0,
-                busy: true,
-                context_used: Some(52_000),
-                context_size: Some(131_072),
-            },
-            LlmSlotInfo {
-                id: 1,
-                busy: false,
-                context_used: Some(8_200),
-                context_size: Some(131_072),
-            },
-        ],
-        ..Default::default()
-    }
-}
-
-#[test]
-fn inference_first_layout_draws_throughput_and_slots_panels_at_120x40() {
-    let mut state = UiState::default();
-    let text = render_dashboard(120, 40, 1000, &two_slot_llm(), &mut state);
-    assert!(text.contains("THROUGHPUT · 60 s"), "{text}");
-    assert!(text.contains("SLOTS · 1/2 busy"), "{text}");
-    assert!(text.contains("BUSY") && text.contains("IDLE"), "{text}");
-    // The SLOTS panel replaces the one-line overview in the LLM panel.
-    assert!(
-        !text.contains("S0 52.0k*"),
-        "overview row must be hidden:\n{text}"
-    );
-    // Header: model and endpoint together.
-    assert!(
-        text.contains("Qwen3.8-27B-UD-Q4_K_M @ 127.0.0.1:8080"),
-        "{text}"
-    );
-}
-
-#[test]
-fn narrow_terminals_keep_the_classic_layout() {
-    let mut state = UiState::default();
-    let text = render_dashboard(100, 40, 1000, &two_slot_llm(), &mut state);
-    assert!(!text.contains("THROUGHPUT"), "{text}");
-    assert!(!text.contains("SLOTS · 1/2 busy"), "{text}");
-    // The classic LLM panel keeps its per-slot overview row.
-    assert!(text.contains("S0 52.0k*"), "{text}");
-}
-
-#[test]
-fn short_terminals_keep_the_classic_layout_even_when_wide() {
-    let mut state = UiState::default();
-    let text = render_dashboard(160, 30, 1000, &two_slot_llm(), &mut state);
-    assert!(!text.contains("THROUGHPUT"), "{text}");
-}
-
 #[test]
 fn header_names_the_endpoint_without_a_model_while_offline() {
     let llm = LlmStats::default();
     let mut state = UiState::default();
     let text = render_dashboard(120, 40, 1000, &llm, &mut state);
-    assert!(text.contains("LLM ENDPOINT 127.0.0.1:8080"), "{text}");
-    assert!(!text.contains(" @ "), "{text}");
+    assert!(text.contains("○ OFFLINE  127.0.0.1:8080"), "{text}");
+    assert!(!text.contains("up "), "no uptime while offline:\n{text}");
 }
 
 #[test]

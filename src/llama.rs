@@ -258,10 +258,18 @@ pub(crate) struct SlotCounter {
     decoded: Option<u64>,
 }
 
+/// Longest gap a busy slot may report unchanged counters before the live rate
+/// drops to zero. Covers one prompt chunk at deep contexts, where a single
+/// llama.cpp decode of 2048 tokens takes well over a second.
+const SLOT_STALL_HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Default)]
 struct PreviousSlotCounters {
     at: Option<Instant>,
     slots: Vec<SlotCounter>,
+    /// Last live rate derived from moving counters, repeated while a busy slot
+    /// sits inside one long decode chunk (see `SLOT_STALL_HOLD`).
+    live: (Option<f64>, Option<f64>),
 }
 
 #[derive(Default)]
