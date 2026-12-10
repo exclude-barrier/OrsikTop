@@ -18,7 +18,7 @@ use metrics::{
 pub(crate) use prometheus::parse_prometheus;
 pub(crate) use prometheus::{metric_label, metric_series, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
-use slots::{apply_slots_json, choose_live_throughput, slot_delta_tps};
+use slots::{apply_slots_json, choose_live_throughput, completion_split, slot_delta_tps};
 use speculative::{
     apply_local_spec_fallback, local_speculative_process_config, speculative_config,
 };
@@ -305,6 +305,14 @@ pub struct LlamaMonitor {
     /// sustains. Cleared with the counter baseline on a format change.
     sglang_prefill: std::collections::VecDeque<(Instant, crate::sglang::PrefillCounters)>,
     previous_slots: PreviousSlotCounters,
+    /// Decoded tokens of finished requests that the slot counters already
+    /// showed live but the aggregate `tokens_predicted_total` has not yet
+    /// absorbed, with the time they were recorded. They are subtracted from
+    /// the aggregate jump so a completion is not shown as a one-second burst.
+    finished_decode: Option<(Instant, f64)>,
+    /// Aggregate decoded-token delta and its interval in seconds from the
+    /// last `/metrics` sample, for reconciling with `finished_decode`.
+    generated_delta: Option<(f64, f64)>,
     props: CachedProps,
     last_spec_acceptance_pct: Option<f64>,
     last_spec_acceptance_at: Option<Instant>,
