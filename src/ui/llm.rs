@@ -402,7 +402,16 @@ pub(super) fn draw_llm_with(
 
     let mut lines = vec![kpi_labels, kpi_values, separator.clone(), context_line];
 
-    if llm.spec_batch_acceptance_pct.is_some() && !acceptance_in_state && !llm.reconnecting {
+    // Mockup A: with room for a side column, MTP / SPEC / SAMPLE / LINK sit
+    // beside the prompt/generated table and the SLOTS row goes away (the slot
+    // count is in the title, RUN/WAIT in QUEUE). Narrow panels keep the
+    // one-line state and link rows.
+    let side_column = inner.width as usize >= 12 + 2 * 16 + SIDE_COLUMN_WIDTH;
+    if !side_column
+        && llm.spec_batch_acceptance_pct.is_some()
+        && !acceptance_in_state
+        && !llm.reconnecting
+    {
         lines.push(Line::from(vec![
             label_span(" ACC (BATCH) "),
             value_span(acc, acc_color),
@@ -419,11 +428,10 @@ pub(super) fn draw_llm_with(
             lines.push(overview);
         }
     }
-    lines.push(state_line);
+    if !side_column {
+        lines.push(state_line);
+    }
 
-    // Prompt / generated table, with the link details beside it when the
-    // panel is wide enough, otherwise as one line above it.
-    let side_column = inner.width as usize >= 12 + 2 * 16 + SIDE_COLUMN_WIDTH;
     let metric_width = if side_column {
         ((inner.width as usize - 12 - SIDE_COLUMN_WIDTH) / 2).clamp(16, 30)
     } else {
@@ -447,12 +455,39 @@ pub(super) fn draw_llm_with(
             value_span(&sample, MUTED),
         ]));
     }
+    let mtp_side = if llm.spec_is_mtp {
+        llm.spec_n_max
+            .filter(|value| *value > 0)
+            .map_or_else(|| "on".to_string(), |value| format!("on · {value}"))
+    } else {
+        "off".to_string()
+    };
+    let spec_side = if llm.spec_enabled || acceptance_text.is_some() {
+        format!("on · {}{acc}", acc_label.to_lowercase())
+    } else {
+        "off".to_string()
+    };
     let side: Vec<Vec<Span<'static>>> = vec![
         vec![],
-        vec![label_span("LINK     "), value_span(link_status, link_color)],
-        vec![label_span("LINK AGE "), value_span(&link_age, MUTED)],
+        vec![
+            label_span("MTP      "),
+            value_span(&mtp_side, if llm.spec_is_mtp { WHITE } else { MUTED }),
+        ],
+        vec![
+            label_span("SPEC     "),
+            value_span(&spec_side, if llm.spec_enabled { acc_color } else { MUTED }),
+        ],
         vec![label_span("SAMPLE   "), value_span(&sample, MUTED)],
+        vec![
+            label_span("LINK     "),
+            value_span(&link_status.to_lowercase(), link_color),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            value_span(&link_age, link_color),
+        ],
     ];
+    let cache_tokens = cached_total
+        .map(|value| format!("{} tok", grouped_f64(value)))
+        .unwrap_or_else(|| "—".to_string());
     let mut table = vec![
         vec![
             label_span("            "),
@@ -460,14 +495,23 @@ pub(super) fn draw_llm_with(
             llm_metric_cell("GENERATED", metric_width, MUTED, true),
         ],
         vec![
-            label_span(" AVG (LIFE) "),
+            label_span(if batch_backend {
+                " req (avg)  "
+            } else {
+                " request    "
+            }),
+            llm_metric_cell(&request_pp, metric_width, request_color, false),
+            llm_metric_cell(&request_tg, metric_width, request_color, false),
+        ],
+        vec![
+            label_span(" avg life   "),
             llm_metric_cell(
                 &llm.prompt_avg_tps.map_or_else(
                     || "— tok/s".to_string(),
                     |value| format!("{value:.1} tok/s"),
                 ),
                 metric_width,
-                MUTED,
+                WHITE,
                 false,
             ),
             llm_metric_cell(
@@ -476,23 +520,20 @@ pub(super) fn draw_llm_with(
                     |value| format!("{value:.1} tok/s"),
                 ),
                 metric_width,
-                MUTED,
+                WHITE,
                 false,
             ),
         ],
         vec![
-            label_span(if batch_backend {
-                " REQ (AVG)  "
-            } else {
-                " REQUEST    "
-            }),
-            llm_metric_cell(&request_pp, metric_width, request_color, false),
-            llm_metric_cell(&request_tg, metric_width, request_color, false),
-        ],
-        vec![
-            label_span(" TOTAL      "),
+            label_span(" total      "),
             llm_metric_cell(&total_pp, metric_width, WHITE, false),
             llm_metric_cell(&total_tg, metric_width, WHITE, false),
+        ],
+        // No cache ratio is shown: see `valid_cache_counter`.
+        vec![
+            label_span(" cache      "),
+            llm_metric_cell(&cache_tokens, metric_width, cache_color, false),
+            llm_metric_cell("—", metric_width, MUTED, false),
         ],
     ];
     if side_column {
@@ -501,39 +542,33 @@ pub(super) fn draw_llm_with(
             row.push(Span::raw(" ".repeat(pad + 2)));
             row.extend(extra);
         }
-        lines.extend(table.into_iter().map(Line::from));
-    } else {
-        lines.extend(table.into_iter().map(Line::from));
     }
+    lines.extend(table.into_iter().map(Line::from));
 
-    // Spare vertical space carries cumulative detail.
-    let cache_tokens = cached_total
-        .map(|value| format!("{} tok", grouped_f64(value)))
-        .unwrap_or_else(|| "—".to_string());
-    // No cache ratio is shown: see `valid_cache_counter`.
-    lines.push(Line::from(vec![
-        label_span(" CACHE      "),
-        llm_metric_cell(&cache_tokens, metric_width, cache_color, false),
-        llm_metric_cell("—", metric_width, MUTED, false),
-    ]));
-    lines.push(llm_spec_row(llm, metric_width, spec_total_acceptance));
-    lines.push(Line::from(vec![
-        label_span(" TIME       "),
-        llm_metric_cell(
-            &llm.prompt_seconds_total
-                .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
-            metric_width,
-            MUTED,
-            false,
-        ),
-        llm_metric_cell(
-            &llm.generation_seconds_total
-                .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
-            metric_width,
-            MUTED,
-            false,
-        ),
-    ]));
+    // Spare vertical space carries cumulative detail; with the side column
+    // an inactive SPEC row would only repeat `SPEC off`.
+    if !side_column || llm.spec_enabled {
+        lines.push(llm_spec_row(llm, metric_width, spec_total_acceptance));
+    }
+    if llm.prompt_seconds_total.is_some() || llm.generation_seconds_total.is_some() {
+        lines.push(Line::from(vec![
+            label_span(" time       "),
+            llm_metric_cell(
+                &llm.prompt_seconds_total
+                    .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
+                metric_width,
+                MUTED,
+                false,
+            ),
+            llm_metric_cell(
+                &llm.generation_seconds_total
+                    .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
+                metric_width,
+                MUTED,
+                false,
+            ),
+        ]));
+    }
 
     lines.truncate(inner.height as usize);
     let text_height = lines.len().min(inner.height as usize) as u16;
