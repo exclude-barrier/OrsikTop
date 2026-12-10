@@ -767,7 +767,7 @@ fn incomplete_request_totals_render_unavailable_not_zero() {
         ..Default::default()
     };
     let text = render_llm_panel(&llm, 100, 14);
-    assert!(text.contains("REQUEST"), "request row must render:\n{text}");
+    assert!(text.contains("request"), "request row must render:\n{text}");
     assert!(
         text.contains("— tok"),
         "incomplete total must be —:\n{text}"
@@ -924,7 +924,7 @@ fn held_reconnecting_sample_is_marked_stale_in_the_panel() {
             text.contains("STALE (held sample)"),
             "held sample must be marked stale at {width}x{height}:\n{text}"
         );
-        assert!(text.contains("RECONNECTING"), "{text}");
+        assert!(text.to_lowercase().contains("reconnecting"), "{text}");
         assert!(!text.contains("GENERATING"), "{text}");
     }
 }
@@ -1224,7 +1224,7 @@ fn cache_row(text: &str, width: usize) -> String {
     chars
         .chunks(width)
         .map(|row| row.iter().collect::<String>())
-        .find(|row| row.contains(" CACHE      "))
+        .find(|row| row.contains(" cache      "))
         .unwrap_or_default()
 }
 
@@ -1288,14 +1288,11 @@ fn sglang_panel_labels_connection_requests_token_columns_and_batch_acceptance() 
     };
     for (width, height) in [(54, 12), (110, 15)] {
         let text = render_llm_panel(&llm, width, height);
-        for label in [
-            "LINK AGE",
-            "QUEUE",
-            "PROMPT",
-            "GENERATED",
-            "ACC (BATCH) 51.9%",
-        ] {
-            assert!(text.contains(label), "{label} missing:\n{text}");
+        // Narrow panels keep the LINK row, wide ones the side column with
+        // lowercase values (mockup A).
+        let lower = text.to_lowercase();
+        for label in ["link", "queue", "prompt", "generated", "acc (batch) 51.9%"] {
+            assert!(lower.contains(label), "{label} missing:\n{text}");
         }
         assert!(
             text.contains("1 run · 0 wait") || text.contains("1 · 0"),
@@ -1307,5 +1304,24 @@ fn sglang_panel_labels_connection_requests_token_columns_and_batch_acceptance() 
     llm.reconnecting = true;
     let text = render_llm_panel(&llm, 110, 15);
     assert!(text.contains("1 run · — wait"), "{text}");
-    assert!(text.contains("ACC (BATCH) —"), "{text}");
+    assert!(text.to_lowercase().contains("acc (batch) —"), "{text}");
+}
+
+#[test]
+fn wide_panel_puts_mtp_spec_sample_link_beside_the_table() {
+    let llm = LlmStats {
+        connected: true,
+        metrics_available: true,
+        slots_available: true,
+        slot_count: 1,
+        busy_slots: 1,
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 100, 14);
+    for needle in ["MTP      off", "SPEC     off", "SAMPLE", "LINK     online"] {
+        assert!(text.contains(needle), "{needle} missing:\n{text}");
+    }
+    // Mockup A has no SLOTS row: the count is in the title.
+    assert!(!text.contains("SLOTS"), "{text}");
+    assert!(text.contains("slot 1/1"), "{text}");
 }
