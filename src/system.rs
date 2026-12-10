@@ -62,6 +62,7 @@ pub trait Sys {
 }
 
 /// Production implementation backed by the local filesystem.
+#[derive(Clone, Copy)]
 pub struct RealSys;
 
 impl Sys for RealSys {
@@ -150,7 +151,7 @@ fn collect_dir_entries<I: Iterator<Item = io::Result<SysEntry>>>(entries: I) -> 
 }
 /// In-memory filesystem for fixture-driven provider tests.
 #[cfg(test)]
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FixtureSys {
     files: BTreeMap<std::path::PathBuf, String>,
     dirs: BTreeMap<std::path::PathBuf, Vec<SysEntry>>,

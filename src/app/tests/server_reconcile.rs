@@ -225,6 +225,7 @@ fn stale_gpu_mapping_is_not_applied_but_system_data_is() {
         },
         gpu_map: crate::domain::GpuMapping::Single(mapped("0000:01:00.0")),
         mapping_generation: 1,
+        gpus: Vec::new(),
     };
     apply_fast_snapshot(&mut snapshot, &mut ui_state, 2, stale);
 
@@ -297,6 +298,7 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
         FastSnapshot {
             gpu_map: map_a.clone(),
             mapping_generation: generation_a,
+            gpus: Vec::new(),
             ..FastSnapshot::default()
         },
     );
@@ -318,6 +320,7 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
         FastSnapshot {
             gpu_map: map_a.clone(),
             mapping_generation: generation_a,
+            gpus: Vec::new(),
             ..FastSnapshot::default()
         },
     );
@@ -344,6 +347,7 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
         FastSnapshot {
             gpu_map: map_b.clone(),
             mapping_generation: generation_b,
+            gpus: Vec::new(),
             ..FastSnapshot::default()
         },
     );
@@ -364,6 +368,7 @@ fn integrated_selection_switch_rejects_delayed_gpu_mapping() {
         FastSnapshot {
             gpu_map: map_b.clone(),
             mapping_generation: generation_b,
+            gpus: Vec::new(),
             ..FastSnapshot::default()
         },
     );

@@ -80,6 +80,136 @@ pub(crate) fn new_gpu_provider_with<S: Sys + Send + 'static>(
     }
 }
 
+/// Every GPU of the host, sampled for the multi-GPU overview table.
+///
+/// Built once at worker start from the same discovery list as the detail
+/// provider. Hosts with fewer than two GPUs get an empty fleet: nothing extra
+/// is sampled and the UI keeps the single-GPU panel. NVIDIA rows use the
+/// light NVML provider (no PCIe/clock/codec reads), AMD and Intel rows their
+/// regular sysfs providers. Vendors without a backend show as unavailable.
+pub struct GpuFleet {
+    entries: Vec<FleetEntry>,
+}
+
+struct FleetEntry {
+    /// Stable device key (BDF, else UUID). Known up front from discovery;
+    /// learned from the first sample for NVML-only enumeration (WSL2,
+    /// Windows), where there is no DRM inventory.
+    key: Option<String>,
+    provider: Box<dyn GpuProvider>,
+}
+
+impl GpuFleet {
+    /// Build the fleet for this host from the discovery list, falling back
+    /// to NVML enumeration when discovery is empty (WSL2, Windows).
+    pub fn discover(gpus: &[DiscoveredGpu]) -> Self {
+        if gpus.is_empty() {
+            let count = crate::providers::nvidia::init_nvml()
+                .ok()
+                .and_then(|nvml| nvml.device_count().ok())
+                .unwrap_or(0);
+            if count < 2 {
+                return Self::empty();
+            }
+            return Self::from_entries(
+                (0..count)
+                    .map(|index| {
+                        let provider: Box<dyn GpuProvider> =
+                            Box::new(NvidiaGpuProvider::new_light(GpuSelector::Index(index)));
+                        (None, provider)
+                    })
+                    .collect(),
+            );
+        }
+        Self::discover_with(gpus, RealSys)
+    }
+
+    /// [`GpuFleet::discover`] for a non-empty discovery list, with an
+    /// injected filesystem for the sysfs backends.
+    pub(crate) fn discover_with<S: Sys + Clone + Send + 'static>(
+        gpus: &[DiscoveredGpu],
+        sys: S,
+    ) -> Self {
+        if gpus.len() < 2 {
+            return Self::empty();
+        }
+        Self::from_entries(
+            gpus.iter()
+                .enumerate()
+                .map(|(position, gpu)| {
+                    let key = gpu.device_id.key().to_string();
+                    let provider: Box<dyn GpuProvider> = match gpu.vendor {
+                        GpuVendor::Nvidia => Box::new(NvidiaGpuProvider::new_light(
+                            GpuSelector::PciBusId(key.clone()),
+                        )),
+                        GpuVendor::Amd => Box::new(AmdGpuProvider::new_with(
+                            sys.clone(),
+                            gpu.clone(),
+                            position as u32,
+                        )),
+                        GpuVendor::Intel => Box::new(IntelGpuProvider::new_with(
+                            sys.clone(),
+                            gpu.clone(),
+                            position as u32,
+                        )),
+                        _ => Box::new(UnavailableGpuProvider {
+                            error: "no telemetry backend for this vendor".to_string(),
+                        }),
+                    };
+                    (Some(key).filter(|key| !key.is_empty()), provider)
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_entries(entries: Vec<(Option<String>, Box<dyn GpuProvider>)>) -> Self {
+        Self {
+            entries: entries
+                .into_iter()
+                .map(|(key, provider)| FleetEntry { key, provider })
+                .collect(),
+        }
+    }
+
+    /// Number of GPUs in the fleet (0 on single-GPU hosts).
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Sample every GPU once, in discovery order. The GPU the detail panel
+    /// already sampled this cycle (`primary`) is reused instead of being read
+    /// twice. Returns an empty list when the host has fewer than two GPUs.
+    pub fn sample(&mut self, primary: &GpuStats) -> Vec<GpuStats> {
+        if self.entries.len() < 2 {
+            return Vec::new();
+        }
+        let primary_key = primary.device.key();
+        self.entries
+            .iter_mut()
+            .map(|entry| {
+                if primary.available
+                    && !primary_key.is_empty()
+                    && entry.key.as_deref() == Some(primary_key)
+                {
+                    return primary.clone();
+                }
+                let stats = entry.provider.sample();
+                if entry.key.is_none() && !stats.device.key().is_empty() {
+                    entry.key = Some(stats.device.key().to_string());
+                }
+                stats
+            })
+            .collect()
+    }
+}
+
 /// Resolve a vendor-neutral [`GpuSelector`] against the BDF-sorted discovery
 /// list. Returns the position and the matched device, or `None` when nothing
 /// matches. `Auto` prefers the first NVIDIA device (BDF order) and falls back
@@ -392,5 +522,122 @@ mod tests {
         assert!(!stats.available);
         assert!(stats.error.contains("0000:00:02.0"));
         assert!(!stats.error.contains("no telemetry backend yet"));
+    }
+
+    /// A fake provider that counts its samples and reports a fixed device.
+    struct CountingProvider {
+        bdf: &'static str,
+        samples: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl GpuProvider for CountingProvider {
+        fn sample(&mut self) -> GpuStats {
+            self.samples
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            GpuStats {
+                available: true,
+                device: crate::domain::DeviceId::new(Some(self.bdf.to_string()), None),
+                name: format!("fake {}", self.bdf),
+                utilization: Some(10.0),
+                ..Default::default()
+            }
+        }
+    }
+
+    fn counting(
+        bdf: &'static str,
+    ) -> (
+        Box<dyn GpuProvider>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let samples = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Box::new(CountingProvider {
+                bdf,
+                samples: samples.clone(),
+            }),
+            samples,
+        )
+    }
+
+    #[test]
+    fn fleet_is_empty_with_fewer_than_two_gpus() {
+        let sys = crate::system::FixtureSys::default();
+        assert_eq!(GpuFleet::discover_with(&[], sys.clone()).len(), 0);
+        let one = vec![gpu(GpuVendor::Amd, "0000:01:00.0")];
+        let mut fleet = GpuFleet::discover_with(&one, sys);
+        assert_eq!(fleet.len(), 0);
+        // Nothing extra is sampled or published on single-GPU hosts.
+        assert!(fleet.sample(&GpuStats::default()).is_empty());
+    }
+
+    #[test]
+    fn fleet_has_one_row_per_discovered_gpu_in_discovery_order() {
+        let gpus = vec![
+            gpu(GpuVendor::Intel, "0000:00:02.0"),
+            gpu(GpuVendor::Amd, "0000:03:00.0"),
+            gpu(GpuVendor::Other, "0000:04:00.0"),
+        ];
+        let mut fleet = GpuFleet::discover_with(&gpus, crate::system::FixtureSys::default());
+        assert_eq!(fleet.len(), 3);
+        let rows = fleet.sample(&GpuStats::default());
+        assert_eq!(rows.len(), 3);
+        // Empty fixture sysfs: every backend reports its own device error,
+        // never another GPU's readings.
+        assert!(rows.iter().all(|row| !row.available));
+        assert!(rows[0].error.contains("0000:00:02.0"));
+        assert!(rows[1].error.contains("0000:03:00.0"));
+        assert!(rows[2].error.contains("no telemetry backend"));
+    }
+
+    #[test]
+    fn fleet_reuses_the_detail_sample_instead_of_reading_it_twice() {
+        let (first, first_count) = counting("0000:01:00.0");
+        let (second, second_count) = counting("0000:41:00.0");
+        let mut fleet = GpuFleet::from_entries(vec![
+            (Some("0000:01:00.0".to_string()), first),
+            (Some("0000:41:00.0".to_string()), second),
+        ]);
+        let primary = GpuStats {
+            available: true,
+            device: crate::domain::DeviceId::new(Some("0000:01:00.0".to_string()), None),
+            name: "detail".to_string(),
+            utilization: Some(91.0),
+            ..Default::default()
+        };
+
+        let rows = fleet.sample(&primary);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "detail");
+        assert_eq!(rows[0].utilization, Some(91.0));
+        assert_eq!(rows[1].name, "fake 0000:41:00.0");
+        assert_eq!(first_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(second_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // An unavailable detail sample is not substituted: the row is read
+        // from its own provider.
+        fleet.sample(&GpuStats {
+            available: false,
+            ..primary.clone()
+        });
+        assert_eq!(first_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn fleet_learns_nvml_only_keys_from_the_first_sample() {
+        // WSL2/Windows: no discovery inventory, so keys are unknown up front.
+        let (first, first_count) = counting("0000:01:00.0");
+        let (second, _) = counting("0000:41:00.0");
+        let mut fleet = GpuFleet::from_entries(vec![(None, first), (None, second)]);
+        let primary = GpuStats {
+            available: true,
+            device: crate::domain::DeviceId::new(Some("0000:01:00.0".to_string()), None),
+            name: "detail".to_string(),
+            ..Default::default()
+        };
+        // First cycle samples every row, then the key is known.
+        assert_eq!(fleet.sample(&primary)[0].name, "fake 0000:01:00.0");
+        assert_eq!(fleet.sample(&primary)[0].name, "detail");
+        assert_eq!(first_count.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }

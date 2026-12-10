@@ -280,9 +280,20 @@ pub(super) fn handle_mouse_event(
     refresh_ms: &mut u64,
     refresh_shared: &Arc<AtomicU64>,
     settings: &mut config::AppConfig,
+    gpu_selector_shared: &Arc<RwLock<GpuSelector>>,
 ) -> Result<bool, std::io::Error> {
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            // A click on a GPU table row shows that GPU in the detail panel.
+            // Kept for the session like the refresh interval; saved with the
+            // next settings save.
+            if let Some(selector) = ui_state.click_gpu_row(mouse.column, mouse.row) {
+                *gpu_selector_shared
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = selector.clone();
+                settings.gpu_selector = selector;
+                return Ok(true);
+            }
             if ui_state.click_process_row(mouse.column, mouse.row) {
                 return Ok(true);
             }

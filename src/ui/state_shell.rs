@@ -33,4 +33,38 @@ impl UiState {
     pub fn is_help_open(&self) -> bool {
         self.help_open
     }
+
+    /// Store the latest multi-GPU sample and extend each GPU's utilization
+    /// trend. Trends of GPUs that left the list are dropped.
+    pub fn push_fleet(&mut self, gpus: &[GpuStats]) {
+        let now = Instant::now();
+        self.gpu_fleet_history
+            .retain(|key, _| gpus.iter().any(|gpu| gpu.device.key() == key.as_str()));
+        for gpu in gpus {
+            let key = gpu.device.key();
+            if key.is_empty() {
+                continue;
+            }
+            let history = self
+                .gpu_fleet_history
+                .entry(key.to_string())
+                .or_insert_with(|| VecDeque::with_capacity(600));
+            match gpu
+                .utilization
+                .filter(|value| gpu.available && value.is_finite())
+            {
+                Some(value) => history::push_history_at(history, value, now),
+                None => history::mark_history_gap(history, now),
+            }
+        }
+        self.gpu_fleet = gpus.to_vec();
+    }
+
+    /// The selector pinned by a click at `(x, y)` on a GPU table row.
+    pub(crate) fn click_gpu_row(&self, x: u16, y: u16) -> Option<GpuSelector> {
+        self.gpu_table_hits
+            .iter()
+            .find(|(rect, _)| rect_contains(*rect, x, y))
+            .map(|(_, selector)| selector.clone())
+    }
 }
