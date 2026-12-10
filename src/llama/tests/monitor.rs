@@ -1206,7 +1206,8 @@ llamacpp:spec_decode_num_drafts_total 7
 
     let idle = monitor.sample();
     assert_eq!(idle.generated_total, Some(160.0));
-    assert_eq!(idle.generation_tps, None);
+    // Every rank reports zero running requests: a measured idle, not `—`.
+    assert_eq!(idle.generation_tps, Some(0.0));
     assert_eq!(idle.spec_acceptance_pct, None);
     assert_eq!(idle.spec_batch_acceptance_pct, None);
 }
