@@ -4,6 +4,8 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
 ### Added
 
 - Native Windows x64 build, portable ZIP and CI coverage. Windows uses NVIDIA NVML for device telemetry and Win32 snapshots for process thread counts and local llama.cpp discovery, with CPU/RAM and process metrics from `sysinfo`. Explicitly configured Strata, SGLang and vLLM endpoints are monitored as on Linux. Linux-only sources (procfs, sysfs, hwmon, DRM fdinfo, AMD and Intel GPU providers, CPU temperature and power, load average) report `—` on Windows instead of failing. Live NVIDIA verification on Windows is pending.
@@ -47,6 +49,9 @@ All notable changes to OrsikTop will be documented here.
   English like the rest of `src/`; the CJK and accented fixture data stays as it
   is because it is the measured input. Test names, assertions and behavior are
   unchanged by the comment and assertion-message edits.
+- **Live backend evidence.** `docs/BACKEND_VERSIONS.md` records live SGLang and
+  vLLM runs on an RTX 4090 host (WSL2) with the server versions they were
+  verified against.
 
 ### Fixed
 
@@ -56,6 +61,7 @@ All notable changes to OrsikTop will be documented here.
 
 ### Security
 
+- Replace the yanked `serde` version with 1.0.230.
 - Updated `url` to 2.5.9, `quinn-udp` to 0.5.16 and `rustix` to 1.1.6 for RUSTSEC-2026-0592, RUSTSEC-2026-0538 and RUSTSEC-2026-0486.
 
 ## [0.5.0] - 2026-12-07
