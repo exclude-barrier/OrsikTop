@@ -238,8 +238,8 @@ pub(super) fn handle_key_event(
             KeyCode::Char('h') => ui_state.toggle_help(),
             KeyCode::Esc if ui_state.is_help_open() => ui_state.close_help(),
             _ if ui_state.is_help_open() => {}
-            KeyCode::Char('q') => ui_state.open_settings(&resolved.endpoint, settings),
-            KeyCode::Esc => return true,
+            KeyCode::Esc => ui_state.open_settings(&resolved.endpoint, settings),
+            KeyCode::Char('q') => return true,
             KeyCode::Char('-') | KeyCode::Char('[') => {
                 change_refresh(refresh_ms, false, refresh_shared);
                 settings.refresh_ms = *refresh_ms;

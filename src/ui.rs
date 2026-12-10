@@ -52,12 +52,11 @@ pub use draw::{rect_contains, refresh_controls};
 use gpu_panel::{draw_gpu, enc_dec_idle};
 #[cfg(test)]
 use gpu_panel::{gpu_attribution_label, gpu_in_mapping};
+use history::{draw_history, draw_llm_rate_history_stacked, observe_llm_into, push_history_at};
 #[cfg(test)]
 use history::{
-    braille_char, llm_rate_history_has_activity, resample_history, smooth_llm_sample_interval,
-    trend_lines,
+    llm_rate_history_has_activity, resample_history, smooth_llm_sample_interval, trend_lines,
 };
-use history::{draw_history, draw_llm_rate_history_stacked, observe_llm_into, push_history_at};
 use llm::{
     draw_llm, draw_llm_with, draw_slots, friendly_llm_error, llm_link_status, llm_phase,
     metrics_unavailable_reason,
@@ -112,34 +111,27 @@ const PROCESS_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 /// token-bearing URLs, short enough to keep the draft line bounded).
 const MAX_SERVER_DRAFT_CHARS: usize = 1024;
 
-// Colour carries meaning only (design system "OrsikTop TUI", v5): structure is
-// neutral grey, green means "the LLM is producing / OK", blue is prefill, cyan
-// is memory, and yellow/orange/red escalate caution → pressure → failure.
-const BG_BLACK: Color = Color::Rgb(0, 0, 0);
-/// Empty meter cells.
-const BAR_EMPTY: Color = Color::Rgb(35, 40, 45);
-/// Brand and "producing": decode, OK states, compute busy.
-const ORK_GREEN: Color = Color::Rgb(126, 224, 90);
-/// Positive live state words (CONNECTED/ONLINE); same hue as `ORK_GREEN`.
-const BRIGHT_GREEN: Color = Color::Rgb(126, 224, 90);
-/// Section rules and separators: structure, never meaning.
-const BORDER: Color = Color::Rgb(58, 64, 70);
+// Palette: neutral dark base, one accent per panel, and green/yellow/red kept
+// for states only (online, warnings, errors).
+const BG_BLACK: Color = Color::Rgb(13, 17, 23);
+const BAR_EMPTY: Color = Color::Rgb(48, 54, 61);
+const ORK_GREEN: Color = Color::Rgb(63, 185, 80);
+const BRIGHT_GREEN: Color = Color::Rgb(86, 211, 100);
+const BORDER: Color = Color::Rgb(48, 54, 61);
+const INNER: Color = Color::Rgb(38, 44, 54);
+const MUTED: Color = Color::Rgb(125, 133, 144);
+const YELLOW: Color = Color::Rgb(227, 179, 65);
+const ORANGE: Color = Color::Rgb(219, 109, 40);
+const RED: Color = Color::Rgb(248, 81, 73);
+const CYAN: Color = Color::Rgb(86, 212, 221);
+const WHITE: Color = Color::Rgb(230, 237, 243);
+const GPU_ACCENT: Color = Color::Rgb(179, 146, 240);
+const LLM_ACCENT: Color = CYAN;
+const SYS_ACCENT: Color = Color::Rgb(240, 183, 94);
+const PROC_ACCENT: Color = Color::Rgb(143, 163, 191);
 /// Inner dividers and scrollbar tracks.
-const DIVIDER: Color = Color::Rgb(38, 43, 48);
-/// Section titles and key names.
-const TITLE: Color = Color::Rgb(180, 186, 193);
-/// Labels and units.
-const MUTED: Color = Color::Rgb(138, 145, 153);
-const YELLOW: Color = Color::Rgb(255, 204, 51);
-const ORANGE: Color = Color::Rgb(255, 140, 26);
-const RED: Color = Color::Rgb(255, 77, 77);
-/// Memory: VRAM, RAM, context, cache.
-const CYAN: Color = Color::Rgb(63, 208, 212);
-/// Prefill throughput.
-const BLUE: Color = Color::Rgb(90, 180, 255);
-/// Values.
-const WHITE: Color = Color::Rgb(232, 234, 237);
-const PROCESS_SELECTED_BG: Color = Color::Rgb(29, 42, 26);
+const DIVIDER: Color = INNER;
+const PROCESS_SELECTED_BG: Color = Color::Rgb(31, 42, 55);
 
 pub struct UiState {
     gpu_history: VecDeque<TimedSample>,

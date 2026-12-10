@@ -67,12 +67,13 @@ Auto discovery only inspects local processes; it does not scan your LAN. See [Se
 | Action | Control |
 | --- | --- |
 | Help and metric legend | `h` |
-| Settings and additional server list | `q` |
+| Settings and additional server list | `Esc` |
 | Server selector | `s` |
 | Search processes | `/` |
 | Navigate processes | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn` |
 | Change refresh interval | `-` / `+`, or click `[ - ]` / `[ + ]` |
-| Quit dashboard / close dialog | `Esc` |
+| Quit dashboard | `q` |
+| Close dialog | `Esc` |
 
 Press `s`, move with `↑` / `↓`, then press `Enter` to select a server. The selector shows connection state, activity phase, sample age, backend, slots, context and throughput.
 
@@ -80,7 +81,7 @@ Press `s`, move with `↑` / `↓`, then press `Enter` to select a server. The s
 
 *Server selector during the same inference run, with activity phase, backend, slots, context, live decode rate and sample interval.*
 
-To manage endpoints, open **`q` → SERVER LIST**: `a` adds, `e` edits and `d` removes an additional endpoint. `Enter` keeps an entry; `Enter` outside entry editing saves the whole dialog. `Esc` discards the current entry or dialog. The primary endpoint stays in the Host/IP and Port fields.
+To manage endpoints, open **`Esc` → SERVER LIST**: `a` adds, `e` edits and `d` removes an additional endpoint. `Enter` keeps an entry; `Enter` outside entry editing saves the whole dialog. `Esc` discards the current entry or dialog. The primary endpoint stays in the Host/IP and Port fields.
 
 Update a Linux standalone installation with:
 

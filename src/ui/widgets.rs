@@ -4,13 +4,25 @@ use std::time::Duration;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders},
+    widgets::{Block, BorderType, Borders},
 };
 
 use super::{
-    BAR_EMPTY, BORDER, CYAN, DIVIDER, MUTED, ORANGE, ORK_GREEN, RED, TITLE, WHITE, YELLOW,
+    BAR_EMPTY, BORDER, DIVIDER, GPU_ACCENT, LLM_ACCENT, MUTED, ORANGE, RED, SYS_ACCENT, WHITE,
+    YELLOW,
 };
 use crate::cpu::{CpuTopology, CpuVendor};
+
+/// Rounded panel frame in the neutral border color; the title carries the
+/// panel's accent so each area is recognizable by color alone.
+pub(super) fn panel_block<'a>(title: impl Into<Line<'a>>, accent: Color) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .title_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(BORDER))
+}
 
 pub(super) fn format_sample_age(age: Duration) -> String {
     let millis = age.as_millis();
@@ -262,28 +274,12 @@ pub(super) fn compact_endpoint(server: &str) -> String {
         .to_string()
 }
 
-/// A dashboard section: one rule with its title, no side or bottom borders.
-/// Sections replace boxed panels so structure stays quiet and only data is
-/// coloured. Overlays (help, settings, server selector) keep full borders.
-pub(super) fn section_block<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
-    let title: Line<'a> = title.into();
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(Style::default().fg(BORDER));
-    if title.width() == 0 {
-        return block;
-    }
-    // Line style is the base; spans that carry their own colour (the GPU's
-    // `LLM` marker) keep it.
-    block.title(title.style(Style::default().fg(TITLE).add_modifier(Modifier::BOLD)))
-}
-
 pub(super) fn button_span(text: &'static str) -> Span<'static> {
     Span::styled(
         text,
         Style::default()
-            .fg(Color::Black)
-            .bg(ORK_GREEN)
+            .fg(WHITE)
+            .bg(BORDER)
             .add_modifier(Modifier::BOLD),
     )
 }
@@ -379,28 +375,29 @@ pub(super) fn unavailable_meter_line(
     Line::from(spans)
 }
 
-#[cfg(test)]
 pub(super) fn fine_bar(percent: f64, width: usize) -> (String, String) {
     if width == 0 {
         return (String::new(), String::new());
     }
 
-    // Braille gives two horizontal subcells per terminal cell.
-    // Full = ⣿, half = ⣇ (left column filled + baseline), empty = ⣀.
+    // A thin heavy line with two horizontal subcells per terminal cell:
+    // full = ━, half = ╸ (left half), empty = ━ in the track color.
     let units = ((clamp_percent(percent) / 100.0) * (width * 2) as f64).round() as usize;
     let full = (units / 2).min(width);
     let half = full < width && units % 2 == 1;
 
-    let mut filled = "⣿".repeat(full);
+    let mut filled = "━".repeat(full);
     if half {
-        filled.push('⣇');
+        filled.push('╸');
     }
 
     let used_cells = full + usize::from(half);
-    let empty = "⣀".repeat(width.saturating_sub(used_cells));
+    let empty = "━".repeat(width.saturating_sub(used_cells));
     (filled, empty)
 }
 
+/// Thin meter: the filled part in one color (the panel accent, or a warning
+/// color once the value nears its limit), the rest as a dim track.
 pub(super) fn fine_bar_spans(
     label: &str,
     percent: f64,
@@ -410,38 +407,30 @@ pub(super) fn fine_bar_spans(
     if width == 0 {
         return Vec::new();
     }
-
-    let total_units = width * 2;
-    let units = ((clamp_percent(percent) / 100.0) * total_units as f64).round() as usize;
-    let bar_color = bar_gradient_color(label, percent, fallback);
-    let mut spans = Vec::with_capacity(width);
-
-    for cell in 0..width {
-        let start = cell * 2;
-        let filled_units = units.saturating_sub(start).min(2);
-        if filled_units == 0 {
-            spans.push(Span::styled("⣀", Style::default().fg(BAR_EMPTY)));
-            continue;
-        }
-
-        let glyph = if filled_units == 2 { "⣿" } else { "⣇" };
-        spans.push(Span::styled(glyph, Style::default().fg(bar_color)));
+    let (filled, empty) = fine_bar(percent, width);
+    let color = bar_gradient_color(label, percent, fallback);
+    let mut spans = Vec::with_capacity(2);
+    if !filled.is_empty() {
+        spans.push(Span::styled(filled, Style::default().fg(color)));
     }
-
+    if !empty.is_empty() {
+        spans.push(Span::styled(empty, Style::default().fg(BAR_EMPTY)));
+    }
     spans
 }
 
-/// The colour of a whole meter for `label` at `percent`: the metric's own hue
-/// (green for compute, cyan for memory) until its first threshold, then
+/// The colour of a whole meter for `label` at `percent`: the panel accent
+/// (GPU violet, system amber, LLM cyan) until its first threshold, then
 /// yellow → orange → red. One colour per bar reads faster than a gradient;
 /// labels without thresholds keep `fallback`.
 pub(super) fn bar_gradient_color(label: &str, percent: f64, fallback: Color) -> Color {
     let (base, steps): (Color, Option<[f64; 3]>) = match label {
-        "GPU" | "CPU" => (ORK_GREEN, None),
-        "VRAM" => (CYAN, Some([90.0, 95.0, 98.0])),
-        "RAM" => (CYAN, Some([85.0, 95.0, 98.0])),
-        "PWR" => (ORK_GREEN, Some([85.0, 95.0, 100.0])),
-        "CTX" => (CYAN, Some([80.0, 90.0, 97.0])),
+        "GPU" => (GPU_ACCENT, None),
+        "CPU" => (SYS_ACCENT, None),
+        "VRAM" => (GPU_ACCENT, Some([90.0, 95.0, 98.0])),
+        "RAM" => (SYS_ACCENT, Some([85.0, 95.0, 98.0])),
+        "PWR" => (GPU_ACCENT, Some([85.0, 95.0, 100.0])),
+        "CTX" => (LLM_ACCENT, Some([80.0, 90.0, 97.0])),
         _ => return fallback,
     };
     let level = clamp_percent(percent);

@@ -1,5 +1,4 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
-use super::widgets::section_block;
 use std::time::Instant;
 
 use ratatui::{
@@ -13,10 +12,14 @@ use ratatui::{
 use super::gpu_panel::gpu_attribution_label;
 use super::history::draw_llm_rate_history;
 use super::widgets::{
-    compact_tokens, fine_bar_spans, format_sample_age, format_uptime, grouped_f64, grouped_u64,
-    label_span, llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
+    compact_tokens, format_sample_age, format_uptime, grouped_f64, grouped_u64, label_span,
+    llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
 };
-use super::{UiState, BLUE, BRIGHT_GREEN, CYAN, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW};
+use super::widgets::{display_width, fine_bar_spans, panel_block};
+use super::{
+    fit_cell, UiState, BRIGHT_GREEN, CYAN, INNER, LLM_ACCENT, MUTED, ORANGE, ORK_GREEN, RED, WHITE,
+    YELLOW,
+};
 use crate::domain::{GpuMapping, LlmSlotInfo, LlmStats};
 
 pub(super) fn draw_llm(
@@ -43,12 +46,24 @@ pub(super) fn draw_llm_with(
     // While the connection is being re-established the panel keeps showing the
     // last good sample (offline grace). Mark the whole panel as not fresh so
     // the held values cannot be mistaken for live telemetry.
+    // The model name sits in the title (mockup A) once a server answered.
     let title = if llm.reconnecting {
-        " LLM INFERENCE · STALE (held sample) "
+        " LLM INFERENCE · STALE (held sample) ".to_string()
+    } else if llm.connected && !llm.model.is_empty() {
+        // Narrow panels shorten the prefix before they cut the model name.
+        let budget = (area.width as usize).saturating_sub(4);
+        let model_width = display_width(&llm.model);
+        let prefix = if model_width + " LLM INFERENCE ·  ".chars().count() <= budget {
+            " LLM INFERENCE · "
+        } else {
+            " LLM · "
+        };
+        let room = budget.saturating_sub(prefix.chars().count() + 1);
+        format!("{prefix}{} ", fit_cell(&llm.model, room))
     } else {
-        " LLM INFERENCE "
+        " LLM INFERENCE ".to_string()
     };
-    let block = section_block(title);
+    let block = panel_block(title, LLM_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -275,76 +290,113 @@ pub(super) fn draw_llm_with(
         };
     }
 
-    let total_line = vec![
-        label_span(" TOTAL      "),
-        llm_metric_cell(&total_pp, metric_width, WHITE, false),
-        llm_metric_cell(&total_tg, metric_width, WHITE, false),
-    ];
-
-    let mut hero = vec![
-        label_span(" STATE      "),
-        value_span(phase, phase_color),
-        llm_sep(),
-        label_span("DECODE "),
+    // Mockup A: a KPI row (label over value), a thin separator, the context
+    // meter and slot/queue line, another separator, then the prompt/generated
+    // table with link details in a right-hand column.
+    let kpi_width = (inner.width as usize / 4).max(12);
+    let kpi_label = |text: &str| {
         Span::styled(
-            live_tg.clone(),
-            Style::default()
-                .fg(if tg_active { BRIGHT_GREEN } else { MUTED })
-                .add_modifier(if tg_active {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        ),
-    ];
-    if inner.width >= 78 {
-        hero.push(llm_sep());
-        hero.push(label_span("PREFILL "));
-        hero.push(value_span(&live_pp, if pp_active { BLUE } else { MUTED }));
-        hero.push(llm_sep());
-        hero.push(label_span("CTX "));
-        if context_used.is_some() && llm.context_size > 0 {
-            hero.push(value_span(
-                &format!("{context_pct:.1}%"),
-                context_color(context_pct),
-            ));
-        } else {
-            hero.push(value_span("—", MUTED));
+            format!(" {:<width$}", text, width = kpi_width - 1),
+            Style::default().fg(MUTED),
+        )
+    };
+    let kpi_value = |text: &str, color, bold: bool| {
+        let mut style = Style::default().fg(color);
+        if bold {
+            style = style.add_modifier(Modifier::BOLD);
         }
+        Span::styled(format!(" {:<width$}", text, width = kpi_width - 1), style)
+    };
+    let ctx_kpi = if context_used.is_some() && llm.context_size > 0 {
+        (format!("{context_pct:.1}%"), context_color(context_pct))
+    } else {
+        ("—".to_string(), MUTED)
+    };
+    let kpi_labels = Line::from(vec![
+        kpi_label("DECODE"),
+        kpi_label("PREFILL"),
+        kpi_label("CONTEXT"),
+        kpi_label("STATE"),
+    ]);
+    let kpi_values = Line::from(vec![
+        kpi_value(
+            &live_tg,
+            if tg_active { LLM_ACCENT } else { MUTED },
+            tg_active,
+        ),
+        kpi_value(
+            &live_pp,
+            if pp_active { LLM_ACCENT } else { MUTED },
+            pp_active,
+        ),
+        kpi_value(&ctx_kpi.0, ctx_kpi.1, true),
+        kpi_value(phase, phase_color, true),
+    ]);
+    let separator = Line::from(Span::styled(
+        format!(" {}", "─".repeat((inner.width as usize).saturating_sub(2))),
+        Style::default().fg(INNER),
+    ));
+
+    let mut lines = vec![kpi_labels, kpi_values, separator.clone(), context_line];
+
+    if llm.spec_batch_acceptance_pct.is_some() && !acceptance_in_state && !llm.reconnecting {
+        lines.push(Line::from(vec![
+            label_span(" ACC (BATCH) "),
+            value_span(acc, acc_color),
+        ]));
     }
 
-    let mut lines = vec![
-        Line::from(vec![
-            label_span(" MODEL      "),
-            Span::styled(
-                llm.model.clone(),
-                Style::default().fg(WHITE).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
+    // Compact per-slot context overview, directly below the CTX row it
+    // supplements. Multi-slot servers only; on narrow widths the whole row is
+    // dropped before any core metric is.
+    if slot_overview_row && llm.slots_available && llm.slot_count > 1 {
+        if let Some(overview) =
+            llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)
+        {
+            lines.push(overview);
+        }
+    }
+    lines.push(state_line);
+
+    // Prompt / generated table, with the link details beside it when the
+    // panel is wide enough, otherwise as one line above it.
+    let side_column = inner.width as usize >= 12 + 2 * 16 + SIDE_COLUMN_WIDTH;
+    let metric_width = if side_column {
+        ((inner.width as usize - 12 - SIDE_COLUMN_WIDTH) / 2).clamp(16, 30)
+    } else {
+        metric_width
+    };
+    let table_width = 12 + 2 * metric_width;
+    let (link_status, link_color) = llm_link_status(state, llm);
+    let link_age = llm_link_age_text(state);
+    let sample = llm_last_sample_text(state, llm);
+    if side_column {
+        lines.push(separator);
+    } else {
+        lines.push(Line::from(vec![
             label_span(" LINK       "),
-            value_span(llm_link_status(state, llm).0, llm_link_status(state, llm).1),
+            value_span(link_status, link_color),
             llm_sep(),
             label_span("LINK AGE "),
-            value_span(&llm_link_age_text(state), MUTED),
+            value_span(&link_age, MUTED),
             llm_sep(),
             label_span("SAMPLE "),
-            value_span(&llm_last_sample_text(state, llm), MUTED),
-        ]),
-        Line::from(hero),
-        state_line,
+            value_span(&sample, MUTED),
+        ]));
+    }
+    let side: Vec<Vec<Span<'static>>> = vec![
+        vec![],
+        vec![label_span("LINK     "), value_span(link_status, link_color)],
+        vec![label_span("LINK AGE "), value_span(&link_age, MUTED)],
+        vec![label_span("SAMPLE   "), value_span(&sample, MUTED)],
     ];
-    // Keep the context row visible when the panel has room for only the
-    // eight core rows.
-    if inner.height >= 9 {
-        lines.push(Line::from(vec![
+    let mut table = vec![
+        vec![
             label_span("            "),
             llm_metric_cell("PROMPT", metric_width, MUTED, true),
             llm_metric_cell("GENERATED", metric_width, MUTED, true),
-        ]));
-    }
-    lines.extend([
-        Line::from(vec![
+        ],
+        vec![
             label_span(" AVG (LIFE) "),
             llm_metric_cell(
                 &llm.prompt_avg_tps.map_or_else(
@@ -364,71 +416,57 @@ pub(super) fn draw_llm_with(
                 MUTED,
                 false,
             ),
-        ]),
-        Line::from(vec![
+        ],
+        vec![
             label_span(" REQUEST    "),
             llm_metric_cell(&request_pp, metric_width, request_color, false),
             llm_metric_cell(&request_tg, metric_width, request_color, false),
-        ]),
-        Line::from(total_line),
-        context_line,
-    ]);
-
-    if llm.spec_batch_acceptance_pct.is_some() && !acceptance_in_state && !llm.reconnecting {
-        lines.push(Line::from(vec![
-            label_span(" ACC (BATCH) "),
-            value_span(acc, acc_color),
-        ]));
-    }
-
-    // Compact per-slot context overview, directly below the CTX row it
-    // supplements. Multi-slot servers only; on narrow widths the whole row is
-    // dropped before any core metric is.
-    if slot_overview_row && llm.slots_available && llm.slot_count > 1 {
-        if let Some(overview) =
-            llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)
-        {
-            lines.push(overview);
+        ],
+        vec![
+            label_span(" TOTAL      "),
+            llm_metric_cell(&total_pp, metric_width, WHITE, false),
+            llm_metric_cell(&total_tg, metric_width, WHITE, false),
+        ],
+    ];
+    if side_column {
+        for (row, extra) in table.iter_mut().zip(side) {
+            let pad = table_width.saturating_sub(row.iter().map(Span::width).sum());
+            row.push(Span::raw(" ".repeat(pad + 2)));
+            row.extend(extra);
         }
+        lines.extend(table.into_iter().map(Line::from));
+    } else {
+        lines.extend(table.into_iter().map(Line::from));
     }
 
-    // The LLM pane is usually taller than its core metric set because it shares a row
-    // with the system pane. Use that spare vertical space for useful cumulative detail.
-    if inner.height >= 10 {
-        let cache_tokens = cached_total
-            .map(|value| format!("{} tok", grouped_f64(value)))
-            .unwrap_or_else(|| "—".to_string());
-        // No cache ratio is shown: see `valid_cache_counter`.
-        lines.push(Line::from(vec![
-            label_span(" CACHE      "),
-            llm_metric_cell(&cache_tokens, metric_width, cache_color, false),
-            llm_metric_cell("—", metric_width, MUTED, false),
-        ]));
-    }
-
-    if inner.height >= 11 {
-        lines.push(llm_spec_row(llm, metric_width, spec_total_acceptance));
-    }
-
-    if inner.height >= 12 {
-        lines.push(Line::from(vec![
-            label_span(" TIME       "),
-            llm_metric_cell(
-                &llm.prompt_seconds_total
-                    .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
-                metric_width,
-                MUTED,
-                false,
-            ),
-            llm_metric_cell(
-                &llm.generation_seconds_total
-                    .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
-                metric_width,
-                MUTED,
-                false,
-            ),
-        ]));
-    }
+    // Spare vertical space carries cumulative detail.
+    let cache_tokens = cached_total
+        .map(|value| format!("{} tok", grouped_f64(value)))
+        .unwrap_or_else(|| "—".to_string());
+    // No cache ratio is shown: see `valid_cache_counter`.
+    lines.push(Line::from(vec![
+        label_span(" CACHE      "),
+        llm_metric_cell(&cache_tokens, metric_width, cache_color, false),
+        llm_metric_cell("—", metric_width, MUTED, false),
+    ]));
+    lines.push(llm_spec_row(llm, metric_width, spec_total_acceptance));
+    lines.push(Line::from(vec![
+        label_span(" TIME       "),
+        llm_metric_cell(
+            &llm.prompt_seconds_total
+                .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
+            metric_width,
+            MUTED,
+            false,
+        ),
+        llm_metric_cell(
+            &llm.generation_seconds_total
+                .map_or_else(|| "— s".to_string(), |value| format!("{value:.1} s")),
+            metric_width,
+            MUTED,
+            false,
+        ),
+    ]));
 
     lines.truncate(inner.height as usize);
     let text_height = lines.len().min(inner.height as usize) as u16;
@@ -453,6 +491,9 @@ pub(super) fn draw_llm_with(
         );
     }
 }
+
+/// Width of the link column beside the prompt/generated table.
+const SIDE_COLUMN_WIDTH: usize = 34;
 
 /// Fixed prefix widths of a CTX meter row, shared by `meter_line` and
 /// `unavailable_meter_line`: the `" CTX  "` label and the `" {value:<8}"`
@@ -873,7 +914,7 @@ pub(super) fn context_color(percent: f64) -> Color {
         v if v >= 97.0 => RED,
         v if v >= 90.0 => ORANGE,
         v if v >= 80.0 => YELLOW,
-        _ => CYAN,
+        _ => LLM_ACCENT,
     }
 }
 
@@ -921,7 +962,7 @@ pub(super) fn draw_slots(frame: &mut Frame, area: Rect, llm: &LlmStats) {
     } else {
         " SLOTS ".to_string()
     };
-    let block = section_block(title.clone());
+    let block = panel_block(title.clone(), LLM_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 24 || inner.height == 0 {
@@ -968,7 +1009,7 @@ pub(super) fn slot_panel_lines(llm: &LlmStats, width: u16, height: u16) -> Vec<L
                 " "
             };
             let (state, state_color) = if slot.busy {
-                ("BUSY", BRIGHT_GREEN)
+                ("BUSY", ORK_GREEN)
             } else {
                 ("IDLE", MUTED)
             };

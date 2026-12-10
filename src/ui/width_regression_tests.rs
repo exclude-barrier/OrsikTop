@@ -404,7 +404,7 @@ fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
     let ctx = rows
         .iter()
         .filter(|row| row.contains("CTX"))
-        .map(|inner| inner.trim_end().to_string())
+        .map(|row| row.trim_matches('│').trim_end().to_string())
         .next()
         .unwrap_or_else(|| panic!("no CTX row rendered:\n{text}"));
     assert!(
@@ -425,7 +425,7 @@ fn narrow_panel_ctx_pair_stays_complete_with_long_cjk_model_name() {
 
 #[test]
 fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
-    // Even narrower (panel 38 -> inner 38, sections without side padding) with
+    // Even narrower (panel 38 -> inner 36 inside the rounded border) with
     // a long CJK name: the CTX row stays the last core row and the pair stays
     // complete. Degradation rule (as in
     // layout_regression_tests::overflowing_ctx_row_drops_the_unit_before_any_digit):
@@ -439,20 +439,27 @@ fn narrow_panel_cjk_model_name_is_never_split_across_rows() {
         .find(|row| row.contains("CTX"))
         .unwrap_or_else(|| panic!("no CTX row rendered:\n{text}"));
     assert!(
-        ctx.trim_end().ends_with("78,800 / 1,048,576"),
+        ctx.trim_matches('│')
+            .trim_end()
+            .ends_with("78,800 / 1,048,576")
+            || ctx
+                .trim_matches('│')
+                .trim_end()
+                .ends_with("78,800/1,048,576"),
         "the CTX pair must stay complete at panel 38 too, got: {ctx:?}"
     );
     assert!(
         !ctx.contains("tok"),
         "the unit may be dropped completely, got: {ctx:?}"
     );
-    // No character of the model name is split by a row boundary: the model row
-    // contains whole characters only (the buffer yields exactly one symbol per
-    // cell; a split character would leave a gap or a replacement character).
+    // No character of the model name is split by a row boundary: the model
+    // name sits in the panel title and contains whole characters only (the
+    // buffer yields exactly one symbol per cell; a split character would
+    // leave a gap or a replacement character).
     let model_row = rows
         .iter()
-        .find(|row| row.contains("MODEL"))
-        .expect("MODEL row is missing");
+        .find(|row| row.contains("LLM"))
+        .expect("title row with the model name is missing");
     assert!(
         !model_row.contains('\u{FFFD}') && !model_row.contains('?'),
         "MODEL row shows a replacement character (split character?): {model_row:?}"

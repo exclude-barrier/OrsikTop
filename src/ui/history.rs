@@ -1,5 +1,4 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
-use super::widgets::section_block;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -13,10 +12,11 @@ use ratatui::{
     Frame,
 };
 
+use super::widgets::panel_block;
 use super::widgets::{clamp_percent, compact_rate, fit_cell};
 use super::{
-    LlmHistory, TimedSample, UiState, BLUE, CYAN, DIVIDER, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
-    MUTED, ORK_GREEN,
+    LlmHistory, TimedSample, UiState, BG_BLACK, GPU_ACCENT, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
+    INNER, LLM_ACCENT, MUTED, PROC_ACCENT, SYS_ACCENT,
 };
 use crate::domain::LlmStats;
 
@@ -58,7 +58,7 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "PREFILL",
         &state.llm_history.prefill,
         state.llm_history.last_observed_at,
-        BLUE,
+        LLM_ACCENT,
         true,
     );
     draw_llm_rate_history_column(
@@ -67,35 +67,40 @@ pub(super) fn draw_llm_rate_history(frame: &mut Frame, area: Rect, state: &UiSta
         "DECODE",
         &state.llm_history.decode,
         state.llm_history.last_observed_at,
-        ORK_GREEN,
+        LLM_ACCENT,
         false,
     );
 }
 
-/// DECODE above PREFILL, each a full-width graph: the THROUGHPUT panel of the
-/// inference-first layout, where the panel is too narrow for two columns.
+/// DECODE above PREFILL, each a full-width lane: the THROUGHPUT panel of the
+/// inference-first layout.
 pub(super) fn draw_llm_rate_history_stacked(frame: &mut Frame, area: Rect, state: &UiState) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(area);
-    draw_llm_rate_history_column(
+    let lanes = [
+        HistoryLane::rate(
+            "DECODE",
+            &state.llm_history.decode,
+            state.llm_history.last_observed_at,
+            LLM_ACCENT,
+            0,
+        ),
+        HistoryLane::rate(
+            "PREFILL",
+            &state.llm_history.prefill,
+            state.llm_history.last_observed_at,
+            LLM_ACCENT,
+            1,
+        ),
+    ];
+    let half = area.height / 2;
+    draw_history_lane(
         frame,
-        rows[0],
-        "DECODE",
-        &state.llm_history.decode,
-        state.llm_history.last_observed_at,
-        ORK_GREEN,
-        false,
+        Rect::new(area.x, area.y, area.width, half),
+        &lanes[0],
     );
-    draw_llm_rate_history_column(
+    draw_history_lane(
         frame,
-        rows[1],
-        "PREFILL",
-        &state.llm_history.prefill,
-        state.llm_history.last_observed_at,
-        BLUE,
-        false,
+        Rect::new(area.x, area.y + half, area.width, area.height - half),
+        &lanes[1],
     );
 }
 
@@ -114,7 +119,7 @@ pub(super) fn draw_llm_rate_history_column(
         } else {
             Borders::NONE
         })
-        .border_style(Style::default().fg(DIVIDER));
+        .border_style(Style::default().fg(INNER));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width < 8 || inner.height < 2 {
@@ -123,6 +128,7 @@ pub(super) fn draw_llm_rate_history_column(
 
     let latest = latest_history_value(history, observed_at);
     let window_max = history_max(history);
+    let scale = window_max.max(1.0);
     let header = latest.map_or_else(
         || format!(" {title} —"),
         |value| {
@@ -155,7 +161,7 @@ pub(super) fn draw_llm_rate_history_column(
             graph.width as usize,
             graph.height as usize,
             color,
-            window_max.max(1.0),
+            scale,
         )),
         graph,
     );
@@ -167,286 +173,225 @@ pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> 
     })
 }
 
-/// `include_llm_rates`: add the DECODE/PREFILL cells beside the host graphs.
-/// The inference-first layout passes `false` because its THROUGHPUT panel
-/// already shows both rates; the classic layout passes `true`.
+/// `include_llm_rates`: add the DECODE/PREFILL lanes. The inference-first
+/// layout passes `false` because its THROUGHPUT panel already shows both
+/// rates; the classic layout passes `true`.
 pub(super) fn draw_history(
     frame: &mut Frame,
     area: Rect,
     state: &UiState,
     include_llm_rates: bool,
 ) {
-    let block = section_block(" HISTORY · 60 s ");
+    let block = panel_block(" HISTORY · 60 s ", PROC_ACCENT);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if inner.width < 32 || inner.height < 5 {
+    if inner.width < 32 || inner.height < 4 {
         return;
     }
 
-    // On a normal full layout, add the two LLM rates beside the host history.
-    // Narrow panes keep the 2x2 host grid so the graphs stay readable.
-    if include_llm_rates && inner.width >= 60 && inner.height >= 10 {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(inner);
-        let top = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(33),
-                Constraint::Percentage(33),
-                Constraint::Percentage(34),
-            ])
-            .split(rows[0]);
-        let bottom = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(33),
-                Constraint::Percentage(33),
-                Constraint::Percentage(34),
-            ])
-            .split(rows[1]);
-
-        draw_history_column(
-            frame,
-            top[0],
+    // Mockup A: one full-width lane per metric, stacked. Each lane has its
+    // label and current value on the left and a filled area graph on the
+    // right. When the pane is short, lanes are dropped by priority (GPU and
+    // decode first) but always drawn in the same order.
+    let lanes = [
+        HistoryLane::percent(
             "GPU",
             &state.gpu_history,
             state.last_host_sample_at,
-            ORK_GREEN,
-            true,
-            true,
-        );
-        draw_history_column(
-            frame,
-            top[1],
+            GPU_ACCENT,
+            0,
+        ),
+        HistoryLane::percent(
             "VRAM",
             &state.vram_history,
             state.last_host_sample_at,
-            CYAN,
-            true,
-            true,
-        );
-        draw_history_rate_column(
-            frame,
-            top[2],
+            GPU_ACCENT,
+            2,
+        ),
+        HistoryLane::rate(
             "DECODE",
             &state.llm_history.decode,
             state.llm_history.last_observed_at,
-            ORK_GREEN,
-            false,
-            true,
-        );
-        draw_history_column(
-            frame,
-            bottom[0],
-            "CPU",
-            &state.cpu_history,
-            state.last_host_sample_at,
-            ORK_GREEN,
-            true,
-            false,
-        );
-        draw_history_column(
-            frame,
-            bottom[1],
-            "RAM",
-            &state.ram_history,
-            state.last_host_sample_at,
-            CYAN,
-            true,
-            false,
-        );
-        draw_history_rate_column(
-            frame,
-            bottom[2],
+            LLM_ACCENT,
+            1,
+        ),
+        HistoryLane::rate(
             "PREFILL",
             &state.llm_history.prefill,
             state.llm_history.last_observed_at,
-            BLUE,
-            false,
-            false,
-        );
-        return;
+            LLM_ACCENT,
+            4,
+        ),
+        HistoryLane::percent(
+            "CPU",
+            &state.cpu_history,
+            state.last_host_sample_at,
+            SYS_ACCENT,
+            3,
+        ),
+        HistoryLane::percent(
+            "RAM",
+            &state.ram_history,
+            state.last_host_sample_at,
+            SYS_ACCENT,
+            5,
+        ),
+    ];
+    let lanes: Vec<HistoryLane> = lanes
+        .into_iter()
+        .filter(|lane| include_llm_rates || !lane.rate)
+        .collect();
+    let count = (inner.height as usize / 2).clamp(1, lanes.len());
+    // Priorities are re-ranked among the lanes that are shown.
+    let mut order: Vec<usize> = lanes.iter().map(|lane| lane.priority).collect();
+    order.sort_unstable();
+    let cutoff = order[count - 1];
+    let visible: Vec<&HistoryLane> = lanes
+        .iter()
+        .filter(|lane| lane.priority <= cutoff)
+        .collect();
+    let lane_height = inner.height as usize / visible.len();
+
+    for (index, lane) in visible.iter().enumerate() {
+        let y = inner.y + (index * lane_height) as u16;
+        let rect = Rect::new(inner.x, y, inner.width, lane_height as u16);
+        draw_history_lane(frame, rect, lane);
     }
-
-    // A 2x2 grid gives time-series data horizontal resolution while leaving the
-    // right side of the dashboard available for the btop-style process table.
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(inner);
-    let top = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[0]);
-    let bottom = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(rows[1]);
-
-    draw_history_column(
-        frame,
-        top[0],
-        "GPU",
-        &state.gpu_history,
-        state.last_host_sample_at,
-        ORK_GREEN,
-        true,
-        true,
-    );
-    draw_history_column(
-        frame,
-        top[1],
-        "VRAM",
-        &state.vram_history,
-        state.last_host_sample_at,
-        CYAN,
-        false,
-        true,
-    );
-    draw_history_column(
-        frame,
-        bottom[0],
-        "CPU",
-        &state.cpu_history,
-        state.last_host_sample_at,
-        ORK_GREEN,
-        true,
-        false,
-    );
-    draw_history_column(
-        frame,
-        bottom[1],
-        "RAM",
-        &state.ram_history,
-        state.last_host_sample_at,
-        CYAN,
-        false,
-        false,
-    );
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_history_column(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    history: &VecDeque<TimedSample>,
+struct HistoryLane<'a> {
+    title: &'static str,
+    history: &'a VecDeque<TimedSample>,
     observed_at: Option<Instant>,
     color: Color,
-    right_border: bool,
-    bottom_border: bool,
-) {
-    let borders = match (right_border, bottom_border) {
-        (true, true) => Borders::RIGHT | Borders::BOTTOM,
-        (true, false) => Borders::RIGHT,
-        (false, true) => Borders::BOTTOM,
-        (false, false) => Borders::NONE,
-    };
-    let block = Block::default()
-        .borders(borders)
-        .border_style(Style::default().fg(DIVIDER));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    rate: bool,
+    priority: usize,
+}
 
-    if inner.width == 0 || inner.height < 2 {
-        return;
-    }
-
-    let latest = latest_history_value(history, observed_at);
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" {title:<5}"),
-                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                latest.map_or_else(|| "  —".to_string(), |value| format!("{value:>3.0}%")),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-        ])),
-        rows[0],
-    );
-
-    frame.render_widget(
-        Paragraph::new(trend_lines(
+impl<'a> HistoryLane<'a> {
+    fn percent(
+        title: &'static str,
+        history: &'a VecDeque<TimedSample>,
+        observed_at: Option<Instant>,
+        color: Color,
+        priority: usize,
+    ) -> Self {
+        Self {
+            title,
             history,
-            rows[1].width as usize,
-            rows[1].height as usize,
+            observed_at,
             color,
-        )),
-        rows[1],
-    );
+            rate: false,
+            priority,
+        }
+    }
+
+    fn rate(
+        title: &'static str,
+        history: &'a VecDeque<TimedSample>,
+        observed_at: Option<Instant>,
+        color: Color,
+        priority: usize,
+    ) -> Self {
+        Self {
+            title,
+            history,
+            observed_at,
+            color,
+            rate: true,
+            priority,
+        }
+    }
 }
 
-/// Rate variant of [`draw_history_column`]: header uses `tok/s` and the graph
-/// is scaled to the window maximum instead of a fixed 100 percent.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_history_rate_column(
+const LANE_LABEL_WIDTH: u16 = 12;
+
+/// Draws one history lane on its own (used by tests to check the headers).
+#[cfg(test)]
+pub(super) fn draw_single_history_lane(
     frame: &mut Frame,
     area: Rect,
-    title: &str,
+    title: &'static str,
     history: &VecDeque<TimedSample>,
     observed_at: Option<Instant>,
     color: Color,
-    right_border: bool,
-    bottom_border: bool,
+    rate: bool,
 ) {
-    let borders = match (right_border, bottom_border) {
-        (true, true) => Borders::RIGHT | Borders::BOTTOM,
-        (true, false) => Borders::RIGHT,
-        (false, true) => Borders::BOTTOM,
-        (false, false) => Borders::NONE,
+    let lane = HistoryLane {
+        title,
+        history,
+        observed_at,
+        color,
+        rate,
+        priority: 0,
     };
-    let block = Block::default()
-        .borders(borders)
-        .border_style(Style::default().fg(DIVIDER));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height < 2 {
+    draw_history_lane(frame, area, &lane);
+}
+
+fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
+    if area.height == 0 || area.width <= LANE_LABEL_WIDTH + 4 {
         return;
     }
-
-    let latest = latest_history_value(history, observed_at);
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    let scale = history_max(history).max(1.0);
+    let latest = latest_history_value(lane.history, lane.observed_at);
+    let value = match (latest, lane.rate) {
+        (None, _) => "—".to_string(),
+        (Some(value), true) => format!("{} tok/s", compact_rate(value)),
+        (Some(value), false) => format!("{value:.0}%"),
+    };
+    let mut label = vec![Line::from(Span::styled(
+        format!(" {}", lane.title),
+        Style::default().fg(MUTED),
+    ))];
+    label.push(Line::from(Span::styled(
+        format!(" {value}"),
+        Style::default().fg(lane.color).add_modifier(Modifier::BOLD),
+    )));
+    // Rate lanes also name the measured 60 s peak the graph is scaled to.
+    if lane.rate && latest.is_some() && area.height >= 4 {
+        label.push(Line::from(Span::styled(
+            format!(" max {}", compact_rate(history_max(lane.history))),
+            Style::default().fg(MUTED),
+        )));
+    }
     frame.render_widget(
-        Paragraph::new(fit_cell(
-            &latest.map_or_else(
-                || format!(" {title} —"),
-                |value| format!(" {title} {} tok/s", compact_rate(value)),
-            ),
-            inner.width as usize,
-        ))
-        .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-        rows[0],
+        Paragraph::new(label),
+        Rect::new(area.x, area.y, LANE_LABEL_WIDTH, area.height.min(3)),
     );
-    if !llm_rate_history_has_activity(history) {
+
+    // Leave one spacer row between lanes when there is room for it.
+    let graph_height = if area.height >= 3 {
+        area.height - 1
+    } else {
+        area.height
+    };
+    let graph = Rect::new(
+        area.x + LANE_LABEL_WIDTH,
+        area.y,
+        area.width - LANE_LABEL_WIDTH - 1,
+        graph_height,
+    );
+    if lane.rate && !llm_rate_history_has_activity(lane.history) {
         return;
     }
+    let scale = if lane.rate {
+        history_max(lane.history).max(1.0)
+    } else {
+        100.0
+    };
     frame.render_widget(
         Paragraph::new(trend_lines_scaled(
-            history,
-            rows[1].width as usize,
-            rows[1].height as usize,
-            color,
+            lane.history,
+            graph.width as usize,
+            graph.height as usize,
+            lane.color,
             scale,
         )),
-        rows[1],
+        graph,
     );
 }
 
+#[cfg(test)]
 pub(super) fn trend_lines(
     history: &VecDeque<TimedSample>,
     width: usize,
@@ -463,48 +408,58 @@ pub(super) fn trend_lines_scaled(
     color: Color,
     scale_max: f64,
 ) -> Vec<Line<'static>> {
+    // Filled area graph: one column per cell, eight vertical steps per row
+    // (▁…█). Rows fade from a dim tint of the color at the bottom to the full
+    // color at the top, as in mockup A.
+    const STEPS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let width = width.max(1);
     let height = height.max(1);
     let scale_max = scale_max.max(f64::EPSILON);
-    let now = Instant::now();
-    let columns = resample_history(history, width * 2, now);
-    let sub_height = height * 4;
+    let columns = resample_history(history, width, Instant::now());
+    let sub_height = height * 8;
+    let levels: Vec<usize> = columns
+        .iter()
+        .map(|sample| match sample {
+            Some(sample) => {
+                let normalized = (sample / scale_max).clamp(0.0, 1.0);
+                let filled = (normalized * sub_height as f64).round() as usize;
+                if *sample > 0.0 { filled.max(1) } else { filled }.min(sub_height)
+            }
+            None => 0,
+        })
+        .collect();
 
     (0..height)
         .map(|cell_y| {
-            let mut row = String::with_capacity(width);
-
-            for cell_x in 0..width {
-                let mut mask = 0u8;
-
-                for dot_x in 0..2 {
-                    let sample = columns[cell_x * 2 + dot_x];
-                    let Some(sample) = sample else {
-                        continue;
-                    };
-
-                    let normalized = (sample / scale_max).clamp(0.0, 1.0);
-                    let mut filled = (normalized * sub_height as f64).round() as usize;
-                    if sample > 0.0 && filled == 0 {
-                        filled = 1;
-                    }
-                    filled = filled.min(sub_height);
-                    let start = sub_height.saturating_sub(filled);
-
-                    for dot_y in 0..4 {
-                        let sub_y = cell_y * 4 + dot_y;
-                        if sub_y >= start {
-                            mask |= braille_bit(dot_x, dot_y);
-                        }
-                    }
-                }
-
-                row.push(braille_char(mask));
-            }
-
-            Line::from(Span::styled(row, Style::default().fg(color)))
+            let row_from_bottom = height - 1 - cell_y;
+            let shade = 0.35 + 0.65 * (row_from_bottom as f64 + 1.0) / height as f64;
+            let row: String = levels
+                .iter()
+                .map(|level| {
+                    let in_row = level.saturating_sub(row_from_bottom * 8).min(8);
+                    STEPS[in_row]
+                })
+                .collect();
+            Line::from(Span::styled(
+                row,
+                Style::default().fg(fade_toward_background(color, shade)),
+            ))
         })
         .collect()
+}
+
+/// Blends an RGB color toward the panel background; `amount` 1.0 keeps it.
+pub(super) fn fade_toward_background(color: Color, amount: f64) -> Color {
+    match (color, BG_BLACK) {
+        (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+            let mix = |c: u8, base: u8| {
+                (f64::from(base) + (f64::from(c) - f64::from(base)) * amount.clamp(0.0, 1.0))
+                    .round() as u8
+            };
+            Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb))
+        }
+        _ => color,
+    }
 }
 
 pub(super) fn resample_history(
@@ -547,28 +502,6 @@ pub(super) fn resample_history(
     }
 
     result
-}
-
-pub(super) fn braille_bit(x: usize, y: usize) -> u8 {
-    match (x, y) {
-        (0, 0) => 0x01,
-        (0, 1) => 0x02,
-        (0, 2) => 0x04,
-        (0, 3) => 0x40,
-        (1, 0) => 0x08,
-        (1, 1) => 0x10,
-        (1, 2) => 0x20,
-        (1, 3) => 0x80,
-        _ => 0,
-    }
-}
-
-pub(super) fn braille_char(mask: u8) -> char {
-    if mask == 0 {
-        ' '
-    } else {
-        char::from_u32(0x2800 + mask as u32).unwrap_or(' ')
-    }
 }
 
 pub(super) fn push_history_at(history: &mut VecDeque<TimedSample>, value: f64, now: Instant) {
