@@ -848,8 +848,9 @@ fn hero_line_shows_live_decode_prefill_and_context() {
         ..Default::default()
     };
     let text = render_llm_panel(&llm, 100, 14);
-    assert!(text.contains("STATE"), "{text}");
-    assert!(text.contains("GENERATING"), "{text}");
+    // The phase sits in the title, the slot count on the right of it.
+    assert!(text.contains("LLM INFERENCE · ● GENERATING"), "{text}");
+    assert!(text.contains("slot 1/1"), "{text}");
     // KPI row: labels above their values.
     for needle in [
         "DECODE",
@@ -1289,88 +1290,22 @@ fn sglang_panel_labels_connection_requests_token_columns_and_batch_acceptance() 
         let text = render_llm_panel(&llm, width, height);
         for label in [
             "LINK AGE",
-            "RUN 1",
-            "WAIT 0",
+            "QUEUE",
             "PROMPT",
             "GENERATED",
             "ACC (BATCH) 51.9%",
         ] {
             assert!(text.contains(label), "{label} missing:\n{text}");
         }
+        assert!(
+            text.contains("1 run · 0 wait") || text.contains("1 · 0"),
+            "queue missing:\n{text}"
+        );
     }
 
     llm.deferred_requests = None;
     llm.reconnecting = true;
     let text = render_llm_panel(&llm, 110, 15);
-    assert!(text.contains("WAIT —"), "{text}");
+    assert!(text.contains("1 run · — wait"), "{text}");
     assert!(text.contains("ACC (BATCH) —"), "{text}");
-}
-
-fn slot_lines_text(llm: &LlmStats, width: u16, height: u16) -> Vec<String> {
-    slot_panel_lines(llm, width, height)
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect()
-        })
-        .collect()
-}
-
-fn slot(id: u64, busy: bool, used: Option<u64>) -> LlmSlotInfo {
-    LlmSlotInfo {
-        id,
-        busy,
-        context_used: used,
-        context_size: Some(131_072),
-    }
-}
-
-#[test]
-fn slots_panel_marks_the_ctx_slot_and_shows_used_over_capacity() {
-    let llm = LlmStats {
-        connected: true,
-        slots_available: true,
-        slot_count: 2,
-        busy_slots: 1,
-        context_slot_id: Some(0),
-        slot_overview: vec![slot(0, true, Some(52_000)), slot(1, false, None)],
-        ..Default::default()
-    };
-    let lines = slot_lines_text(&llm, 70, 5);
-    assert!(lines[0].contains("S0  *BUSY"), "{lines:?}");
-    assert!(lines[0].contains("52.0k / 131.1k"), "{lines:?}");
-    // Unknown occupancy is a dash, never a fake zero.
-    assert!(
-        lines[1].contains("IDLE") && lines[1].contains("—"),
-        "{lines:?}"
-    );
-    assert!(!lines[1].contains("0.0%"), "{lines:?}");
-}
-
-#[test]
-fn slots_panel_says_when_slots_endpoint_is_missing() {
-    let llm = LlmStats {
-        connected: true,
-        slots_available: false,
-        ..Default::default()
-    };
-    let lines = slot_lines_text(&llm, 70, 5);
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("/slots"), "{lines:?}");
-}
-
-#[test]
-fn slots_panel_ends_in_a_more_line_when_slots_do_not_fit() {
-    let llm = LlmStats {
-        connected: true,
-        slots_available: true,
-        slot_count: 5,
-        slot_overview: (0..5).map(|id| slot(id, false, Some(1_000))).collect(),
-        ..Default::default()
-    };
-    let lines = slot_lines_text(&llm, 70, 3);
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(lines[2].contains("+3 more"), "{lines:?}");
 }

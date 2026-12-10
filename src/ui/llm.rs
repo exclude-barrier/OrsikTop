@@ -11,14 +11,13 @@ use ratatui::{
 
 use super::gpu_panel::gpu_attribution_label;
 use super::history::draw_llm_rate_history;
+use super::widgets::{compact_rate, panel_block};
 use super::widgets::{
     compact_tokens, format_sample_age, format_uptime, grouped_f64, grouped_u64, label_span,
     llm_metric_cell, llm_sep, meter_line, unavailable_meter_line, value_span,
 };
-use super::widgets::{display_width, fine_bar_spans, panel_block};
 use super::{
-    fit_cell, UiState, BRIGHT_GREEN, CYAN, INNER, LLM_ACCENT, MUTED, ORANGE, ORK_GREEN, RED, WHITE,
-    YELLOW,
+    UiState, BRIGHT_GREEN, CYAN, INNER, LLM_ACCENT, MUTED, ORANGE, ORK_GREEN, RED, WHITE, YELLOW,
 };
 use crate::domain::{GpuMapping, LlmSlotInfo, LlmStats};
 
@@ -46,24 +45,36 @@ pub(super) fn draw_llm_with(
     // While the connection is being re-established the panel keeps showing the
     // last good sample (offline grace). Mark the whole panel as not fresh so
     // the held values cannot be mistaken for live telemetry.
-    // The model name sits in the title (mockup A) once a server answered.
-    let title = if llm.reconnecting {
-        " LLM INFERENCE · STALE (held sample) ".to_string()
-    } else if llm.connected && !llm.model.is_empty() {
-        // Narrow panels shorten the prefix before they cut the model name.
-        let budget = (area.width as usize).saturating_sub(4);
-        let model_width = display_width(&llm.model);
-        let prefix = if model_width + " LLM INFERENCE ·  ".chars().count() <= budget {
-            " LLM INFERENCE · "
-        } else {
-            " LLM · "
-        };
-        let room = budget.saturating_sub(prefix.chars().count() + 1);
-        format!("{prefix}{} ", fit_cell(&llm.model, room))
+    // Mockup A: `LLM INFERENCE · ● DECODING` with `slot 1/4` on the right.
+    // The model name lives in the header.
+    let title: Line<'static> = if llm.reconnecting {
+        Line::from(" LLM INFERENCE · STALE (held sample) ")
+    } else if llm.connected {
+        let (phase, phase_color) = llm_phase(llm);
+        Line::from(vec![
+            Span::raw(" LLM INFERENCE "),
+            Span::styled("· ", Style::default().fg(MUTED)),
+            Span::styled(format!("● {phase} "), Style::default().fg(phase_color)),
+        ])
     } else {
-        " LLM INFERENCE ".to_string()
+        Line::from(" LLM INFERENCE ")
     };
-    let block = panel_block(title, LLM_ACCENT);
+    let slot_text_width = format!(" slot {}/{} ", llm.busy_slots, llm.slot_count).len();
+    let slot_title = (llm.connected
+        && llm.slots_available
+        && llm.slot_count > 0
+        && title.width() + slot_text_width + 4 <= area.width as usize)
+        .then(|| {
+            Line::from(Span::styled(
+                format!(" slot {}/{} ", llm.busy_slots, llm.slot_count),
+                Style::default().fg(MUTED).remove_modifier(Modifier::BOLD),
+            ))
+            .right_aligned()
+        });
+    let mut block = panel_block(title, LLM_ACCENT);
+    if let Some(slot_title) = slot_title {
+        block = block.title(slot_title);
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -214,16 +225,6 @@ pub(super) fn draw_llm_with(
         MUTED
     };
     let acc = acceptance_text.as_deref().unwrap_or("—");
-    let (phase, phase_color) = llm_phase(llm);
-
-    let live_pp = llm.prompt_tps.map_or_else(
-        || "— tok/s".to_string(),
-        |value| format!("{value:.1} tok/s"),
-    );
-    let live_tg = llm.generation_tps.map_or_else(
-        || "— tok/s".to_string(),
-        |value| format!("{value:.1} tok/s"),
-    );
     // A batching server has no "current request" of a slot; the row shows the
     // mean size of finished requests instead, and its label says so.
     let average_tokens = |value: Option<f64>| {
@@ -295,15 +296,7 @@ pub(super) fn draw_llm_with(
             false
         }
     };
-    for (label, count) in [
-        ("RUN ", llm.active_requests),
-        ("WAIT ", llm.deferred_requests),
-    ] {
-        match count {
-            Some(count) => append(label, &format!("{count:.0}"), WHITE),
-            None => append(label, "—", MUTED),
-        };
-    }
+    // RUN/WAIT sit in the QUEUE figure of the KPI row.
     append("", &mtp, mtp_color);
     let acceptance_in_state = append(acc_label, acc, acc_color);
     if inner.width >= 82 {
@@ -347,22 +340,61 @@ pub(super) fn draw_llm_with(
         } else {
             "CONTEXT"
         }),
-        kpi_label("STATE"),
+        kpi_label("QUEUE"),
     ]);
-    let kpi_values = Line::from(vec![
-        kpi_value(
-            &live_tg,
-            if tg_active { LLM_ACCENT } else { MUTED },
-            tg_active,
-        ),
-        kpi_value(
-            &live_pp,
-            if pp_active { LLM_ACCENT } else { MUTED },
-            pp_active,
-        ),
-        kpi_value(&ctx_kpi.0, ctx_kpi.1, true),
-        kpi_value(phase, phase_color, true),
+    // Number in the accent while it moves, unit muted (mockup A).
+    let kpi_rate = |value: Option<f64>, active: bool| {
+        let (number, color) = match value {
+            Some(value) => (
+                if value.is_finite() && value < 1_000.0 {
+                    format!("{:.1}", value.max(0.0))
+                } else {
+                    compact_rate(value)
+                },
+                if active { LLM_ACCENT } else { WHITE },
+            ),
+            None => ("—".to_string(), MUTED),
+        };
+        let mut style = Style::default().fg(color);
+        if active {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        let used = 1 + number.chars().count() + " tok/s".len();
+        vec![
+            Span::raw(" "),
+            Span::styled(number, style),
+            Span::styled(
+                format!(
+                    "{:<width$}",
+                    " tok/s",
+                    width = kpi_width.saturating_sub(used) + 6
+                ),
+                Style::default().fg(MUTED),
+            ),
+        ]
+    };
+    let count = |value: Option<f64>| value.map_or_else(|| "—".to_string(), |v| format!("{v:.0}"));
+    let mut kpi_values = kpi_rate(llm.generation_tps, tg_active);
+    kpi_values.extend(kpi_rate(llm.prompt_tps, pp_active));
+    kpi_values.push(kpi_value(&ctx_kpi.0, ctx_kpi.1, true));
+    // `2 run · 1 wait`, or `2 · 1` when the column is too narrow for words.
+    let (run, wait) = (count(llm.active_requests), count(llm.deferred_requests));
+    let room = (inner.width as usize).saturating_sub(kpi_values.iter().map(Span::width).sum());
+    let words = 1 + run.chars().count() + " run · ".len() + wait.chars().count() + " wait".len();
+    let (run_unit, wait_unit) = if words <= room {
+        (" run · ", " wait")
+    } else {
+        (" · ", "")
+    };
+    let number = Style::default().fg(WHITE).add_modifier(Modifier::BOLD);
+    kpi_values.extend([
+        Span::raw(" "),
+        Span::styled(run, number),
+        Span::styled(run_unit, Style::default().fg(MUTED)),
+        Span::styled(wait, number),
+        Span::styled(wait_unit, Style::default().fg(MUTED)),
     ]);
+    let kpi_values = Line::from(kpi_values);
     let separator = Line::from(Span::styled(
         format!(" {}", "─".repeat((inner.width as usize).saturating_sub(2))),
         Style::default().fg(INNER),
@@ -981,111 +1013,4 @@ pub(super) fn friendly_llm_error(error: &str) -> String {
     } else {
         format!("LLAMA · {error}")
     }
-}
-
-/// Width of the per-slot context bar in the SLOTS panel, in cells.
-const SLOT_BAR_WIDTH: usize = 16;
-
-/// The SLOTS panel of the inference-first layout: one row per `/slots` entry
-/// with its state, a context bar and `used / capacity`. The slot that supplies
-/// the main CTX row is marked `*` (never by colour alone). Without `/slots`
-/// the panel says so instead of inventing slot state; rows that do not fit end
-/// in a `+N more` line.
-pub(super) fn draw_slots(frame: &mut Frame, area: Rect, llm: &LlmStats) {
-    let title = if llm.connected && llm.slots_available {
-        format!(" SLOTS · {}/{} busy ", llm.busy_slots, llm.slot_count)
-    } else {
-        " SLOTS ".to_string()
-    };
-    let block = panel_block(title.clone(), LLM_ACCENT);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width < 24 || inner.height == 0 {
-        return;
-    }
-
-    let lines = slot_panel_lines(llm, inner.width, inner.height);
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
-pub(super) fn slot_panel_lines(llm: &LlmStats, width: u16, height: u16) -> Vec<Line<'static>> {
-    if !llm.connected {
-        return vec![Line::from(vec![
-            label_span(" SLOTS "),
-            value_span("—", MUTED),
-        ])];
-    }
-    if !llm.slots_available || llm.slot_overview.is_empty() {
-        return vec![Line::from(vec![
-            label_span(" —  "),
-            Span::styled(
-                "slot state needs the server's /slots endpoint",
-                Style::default().fg(MUTED),
-            ),
-        ])];
-    }
-
-    let bar_width = SLOT_BAR_WIDTH.min((width as usize).saturating_sub(30));
-    let rows = height as usize;
-    let slots = &llm.slot_overview;
-    // Keep one row for the `+N more` notice when not every slot fits.
-    let shown = if slots.len() > rows {
-        rows.saturating_sub(1)
-    } else {
-        slots.len()
-    };
-
-    let mut lines: Vec<Line<'static>> = slots[..shown]
-        .iter()
-        .map(|slot| {
-            let marker = if llm.context_slot_id == Some(slot.id) {
-                "*"
-            } else {
-                " "
-            };
-            let (state, state_color) = if slot.busy {
-                ("BUSY", ORK_GREEN)
-            } else {
-                ("IDLE", MUTED)
-            };
-            let mut spans = vec![
-                Span::styled(
-                    format!(" S{:<3}{marker}", slot.id),
-                    Style::default()
-                        .fg(if slot.busy { WHITE } else { MUTED })
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("{state:<6}"), Style::default().fg(state_color)),
-            ];
-            match (slot.context_used, slot.context_size) {
-                (Some(used), Some(size)) if size > 0 => {
-                    let pct = (used as f64 / size as f64 * 100.0).clamp(0.0, 100.0);
-                    if bar_width > 0 {
-                        spans.extend(fine_bar_spans("CTX", pct, bar_width, context_color(pct)));
-                    }
-                    spans.push(value_span(
-                        &format!(
-                            " {pct:>5.1}%  {} / {}",
-                            compact_tokens(used),
-                            compact_tokens(size)
-                        ),
-                        WHITE,
-                    ));
-                }
-                (Some(used), _) => {
-                    spans.push(value_span(&format!(" {} / —", compact_tokens(used)), WHITE));
-                }
-                (None, _) => spans.push(value_span(" —", MUTED)),
-            }
-            Line::from(spans)
-        })
-        .collect();
-
-    if shown < slots.len() {
-        lines.push(Line::from(Span::styled(
-            format!(" +{} more", slots.len() - shown),
-            Style::default().fg(MUTED),
-        )));
-    }
-    lines
 }
