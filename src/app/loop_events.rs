@@ -76,6 +76,36 @@ pub(super) fn pump_snapshots(
     Ok(())
 }
 
+/// Make `key` the selected server: its stats, its own LLM history and a
+/// fresh GPU attribution. Shared by the selector and the auto failover.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_server_selection(
+    key: &str,
+    selected: &mut String,
+    registry: &BTreeMap<String, LlmStats>,
+    server_list: &[ServerSpec],
+    mapping_generation: &mut u64,
+    server_identity_tx: &mpsc::Sender<(u64, Option<LocalServerIdentity>)>,
+    snapshot: &mut DashboardSnapshot,
+    ui_state: &mut UiState,
+) {
+    *selected = key.to_string();
+    snapshot.llm = registry.get(key).cloned().unwrap_or_default();
+    snapshot.selected_server = key.to_string();
+    // Show this server's own accumulated history; every other server's
+    // history is preserved.
+    ui_state.select_llm_history(key);
+    // Re-attribute the GPU association to this server's verified process and
+    // drop the previous server's mapping so it is never shown for the newly
+    // selected one.
+    publish_selected_mapping(
+        selected_identity_of(server_list, selected),
+        mapping_generation,
+        server_identity_tx,
+    );
+    snapshot.gpu_map = GpuMapping::None;
+}
+
 /// Handle one key event against the current UI and settings state.
 ///
 /// Returns `true` when the app loop must quit (`Esc` with no dialog open);
@@ -207,22 +237,24 @@ pub(super) fn handle_key_event(
                 }
                 KeyCode::Enter => {
                     if let Some(index) = ui_state.server_selector_index(order.len()) {
-                        if let Some(key) = order.get(index) {
-                            *selected = key.clone();
-                            snapshot.llm = registry.get(key).cloned().unwrap_or_default();
-                            // Show this server's own accumulated history;
-                            // every other server's history is preserved.
-                            ui_state.select_llm_history(key);
-                            // Re-attribute the GPU association to this
-                            // server's verified process and drop the
-                            // previous server's mapping so it is never
-                            // shown for the newly selected one.
-                            publish_selected_mapping(
-                                selected_identity_of(server_list, selected),
+                        if let Some(key) = order.get(index).cloned() {
+                            apply_server_selection(
+                                &key,
+                                selected,
+                                registry,
+                                server_list,
                                 mapping_generation,
                                 server_identity_tx,
+                                snapshot,
+                                ui_state,
                             );
-                            snapshot.gpu_map = GpuMapping::None;
+                            // Picking a server that is not online (offline,
+                            // in its reconnect hold or not yet sampled) is a
+                            // deliberate choice: auto failover leaves it.
+                            let online = registry
+                                .get(&key)
+                                .is_some_and(|stats| stats.connected && !stats.reconnecting);
+                            ui_state.set_offline_server_pin((!online).then_some(key));
                         }
                     }
                     ui_state.close_server_selector();

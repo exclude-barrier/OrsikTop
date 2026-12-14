@@ -205,6 +205,38 @@ pub(crate) fn selected_identity_of(
         .and_then(|spec| spec.identity)
 }
 
+/// Whether a server's latest sample reads as offline: no link and no
+/// reconnect hold. A server without any sample yet is not offline.
+pub(crate) fn server_is_offline(registry: &BTreeMap<String, LlmStats>, key: &str) -> bool {
+    registry
+        .get(key)
+        .is_some_and(|stats| !stats.connected && !stats.reconnecting)
+}
+
+/// Auto failover: when the selected server is offline and another monitored
+/// server is online, the first online server in display order. A server the
+/// user picked in the selector while it was already offline (`pinned`) is
+/// kept: that is a deliberate choice, not a stale default.
+pub(crate) fn auto_failover_target(
+    order: &[String],
+    registry: &BTreeMap<String, LlmStats>,
+    selected: &str,
+    pinned: Option<&str>,
+) -> Option<String> {
+    if pinned == Some(selected) || !server_is_offline(registry, selected) {
+        return None;
+    }
+    order
+        .iter()
+        .filter(|key| key.as_str() != selected)
+        .find(|key| {
+            registry
+                .get(key.as_str())
+                .is_some_and(|stats| stats.connected && !stats.reconnecting)
+        })
+        .cloned()
+}
+
 /// Publish which process's GPU association the fast worker should resolve,
 /// advancing the mapping generation so a stale mapping of a previously
 /// selected server cannot be applied.
@@ -345,4 +377,67 @@ pub(crate) fn stabilize_llm_sample(
     }
 
     stats
+}
+
+#[cfg(test)]
+mod failover_tests {
+    use super::*;
+
+    fn stats(connected: bool, reconnecting: bool) -> LlmStats {
+        LlmStats {
+            connected,
+            reconnecting,
+            ..Default::default()
+        }
+    }
+
+    fn setup(states: &[(&str, Option<(bool, bool)>)]) -> (Vec<String>, BTreeMap<String, LlmStats>) {
+        let order = states.iter().map(|(key, _)| key.to_string()).collect();
+        let registry = states
+            .iter()
+            .filter_map(|(key, state)| state.map(|(c, r)| (key.to_string(), stats(c, r))))
+            .collect();
+        (order, registry)
+    }
+
+    #[test]
+    fn offline_selection_moves_to_first_online_server() {
+        let (order, registry) = setup(&[
+            ("a", Some((false, false))),
+            ("b", Some((false, false))),
+            ("c", Some((true, false))),
+        ]);
+        assert_eq!(
+            auto_failover_target(&order, &registry, "a", None),
+            Some("c".to_string())
+        );
+    }
+
+    #[test]
+    fn online_stale_or_unsampled_selection_stays() {
+        let (order, registry) = setup(&[
+            ("a", Some((true, false))),
+            ("b", Some((false, true))),
+            ("c", None),
+            ("d", Some((true, false))),
+        ]);
+        for key in ["a", "b", "c"] {
+            assert_eq!(auto_failover_target(&order, &registry, key, None), None);
+        }
+    }
+
+    #[test]
+    fn no_online_target_or_pinned_pick_stays() {
+        let (order, registry) = setup(&[("a", Some((false, false))), ("b", Some((false, true)))]);
+        assert_eq!(auto_failover_target(&order, &registry, "a", None), None);
+        let (order, registry) = setup(&[("a", Some((false, false))), ("b", Some((true, false)))]);
+        assert_eq!(
+            auto_failover_target(&order, &registry, "a", Some("a")),
+            None
+        );
+        assert_eq!(
+            auto_failover_target(&order, &registry, "a", Some("b")),
+            Some("b".to_string())
+        );
+    }
 }
