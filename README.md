@@ -8,24 +8,44 @@
 
 OrsikTop brings **LLM inference, GPU telemetry, system load and processes** into one terminal dashboard. Monitor llama.cpp, Strata, SGLang or vLLM endpoints alongside the Linux or Windows machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
 
-![OrsikTop dashboard during live Qwen3.8-27B inference on an NVIDIA GeForce RTX 4090](assets/orsiktop.png)
+![OrsikTop dashboard: llama.cpp generating with Qwen4-35B-A3B on an NVIDIA GeForce RTX 4090, three servers in the header strip](assets/orsiktop.png)
 
-*Live llama.cpp inference on `test-desktop`: Qwen3.8-27B, RTX 4090 and local CPU/GPU telemetry. Sensor fields marked `—` are unavailable, not measured zeroes.*
+*The dashboard at 150×44 cells, rendered from the real UI code with sample values modeled on a live run: llama.cpp serving Qwen4-35B-A3B (262K context) on an RTX 4090 and an i9-12900K, plus a vLLM and an offline SGLang server in the server strip. Fields marked `—` are unavailable, not measured zeroes.*
 
 [Quick start](#quick-start) · [Everyday use](#everyday-use) · [Compatibility](#compatibility-and-limits) · [Documentation](#documentation)
 
 ## Highlights
 
-- **Inference at a glance:** live prefill and decode rates with 60-second rate histories, lifetime averages, context occupancy, request progress, slots and speculative-decoding metrics when the backend exposes them.
-- **Multiple servers:** monitor up to 16 endpoints concurrently, with separate connection state and throughput history. Servers poll independently, so a slow endpoint never delays the healthy ones. Switch servers without losing their histories.
+- **Inference at a glance:** a KPI row with decode, prefill, context and queue, 60-second DECODE and PREFILL history lanes, lifetime averages, request progress, slots and speculative-decoding metrics (MTP, SPEC) when the backend exposes them.
+- **Four backends:** llama.cpp, vLLM, SGLang and Strata. The backend is recognized from the `/metrics` response, not guessed from the port. Local llama.cpp servers are discovered automatically, and on Linux also vLLM and SGLang.
+- **Multiple servers:** monitor up to 16 endpoints concurrently. With more than one server a strip under the header shows each one with its model and live rate; offline servers fold into one `○ N offline` chip (next release; on `main` now). Servers poll independently, so a slow endpoint never delays the healthy ones, and switching servers keeps their histories.
+- **Auto failover (next release; on `main` now):** when the selected server goes offline and another monitored server is online, the dashboard switches to the first online one. A server you picked while it was already offline stays selected.
+- **Multi-GPU table:** hosts with two or more GPUs get a `GPUs · N detected` table with utilization, VRAM, power, temperature and a trend per GPU. `LLM` marks the GPUs the selected server uses; a click on a row opens that GPU in the detail panel.
 - **Settings in the TUI:** add, edit and remove additional endpoints; change GPU selection and refresh settings without restarting.
 - **GPU and system telemetry:** NVIDIA, AMD and Intel backends, CPU/core activity, RAM, swap, sensors and 60-second histories. Available metrics depend on hardware, drivers and permissions.
 - **Interactive processes:** sort, search, group and pin processes, with per-process GPU telemetry where available, including NVIDIA VRAM from NVML. Each process appears once, not once per thread; CPU and memory cover the whole process, while `THR` shows its current thread count.
 - **Explicit uncertainty:** unknown fields and missing or expired history readings show `—`; a measured zero stays zero. Held samples are marked stale. Unknown activity is not guessed to be idle.
+- **Calm, structured design:** rounded panels with one accent color each (GPU violet, LLM cyan, system amber, processes slate); green, yellow and red are reserved for states.
+
+![Multi-GPU table above the GPU detail panel, with the server strip in the header](assets/multi-gpu.png)
+
+*Multi-GPU table on a two-GPU host (rendered with sample values). `▸` marks the GPU shown in the detail panel below.*
 
 ## Quick start
 
-GPU readings need a working vendor driver and LLM readings need a reachable supported server. Missing telemetry does not prevent the rest of the dashboard from working. See [Windows installation](docs/INSTALLATION.md#windows-x64) for the portable executable and Windows quick start. The shell installer below is for Linux x86_64.
+GPU readings need a working vendor driver and LLM readings need a reachable supported server. Missing telemetry does not prevent the rest of the dashboard from working.
+
+### Windows x64
+
+Download `orsiktop-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/exclude-barrier/OrsikTop/releases/latest), extract it into a user-writable folder and run it from PowerShell in that folder:
+
+```powershell
+.\orsiktop.exe --server http://127.0.0.1:8080
+```
+
+No installer or runtime is needed. Checksum and provenance verification, updating and uninstalling are covered in [Windows installation](docs/INSTALLATION.md#windows-x64).
+
+### Linux x86_64
 
 **1. Install the latest release:**
 
@@ -54,7 +74,7 @@ llama serve -hf user/model:Q4_K_M --metrics
 orsiktop
 ```
 
-Local llama.cpp servers are discovered automatically. For a fixed or remote endpoint, including Strata, SGLang and vLLM, use:
+Local llama.cpp, vLLM (`vllm serve`, default port 8000) and SGLang (`python -m sglang.launch_server`, default port 30000) servers are discovered automatically. For a fixed or remote endpoint, and for Strata, use:
 
 ```bash
 orsiktop --server http://HOST:PORT
@@ -66,20 +86,25 @@ Auto discovery only inspects local processes; it does not scan your LAN. See [Se
 
 | Action | Control |
 | --- | --- |
+| Quit dashboard (no dialog or help open) | `q` |
 | Help and metric legend | `h` |
 | Settings and additional server list | `Esc` |
 | Server selector | `s` |
 | Search processes | `/` |
 | Navigate processes | `↑` / `↓`, `j` / `k`, `PgUp` / `PgDn` |
 | Change refresh interval | `-` / `+`, or click `[ - ]` / `[ + ]` |
-| Quit dashboard | `q` |
+| Sort processes | click a column header |
+| Pin a process | double-click its row |
+| Show a GPU in the detail panel | click its row in the multi-GPU table |
 | Close dialog | `Esc` |
+
+`Esc` closes an open dialog first; with no dialog open it opens settings.
 
 Press `s`, move with `↑` / `↓`, then press `Enter` to select a server. The selector shows connection state, activity phase, sample age, backend, slots, context and throughput.
 
-![OrsikTop server selector showing a connected llama.cpp endpoint generating tokens](assets/server-selector.png)
+![OrsikTop server selector listing a generating llama.cpp server, an idle vLLM server and an offline SGLang server](assets/server-selector.png)
 
-*Server selector during the same inference run, with activity phase, backend, slots, context, live decode rate and sample interval.*
+*Server selector with three backends (rendered with sample values): llama.cpp shows its slot and context, vLLM its shared KV pool, the offline SGLang server stays `—`.*
 
 To manage endpoints, open **`Esc` → SERVER LIST**: `a` adds, `e` edits and `d` removes an additional endpoint. `Enter` keeps an entry; `Enter` outside entry editing saves the whole dialog. `Esc` discards the current entry or dialog. The primary endpoint stays in the Host/IP and Port fields.
 
@@ -93,16 +118,16 @@ There are no automatic background update checks. Full controls, configuration, C
 
 ## Compatibility and limits
 
-- **Platforms:** Linux x86_64 and Windows x64. The Windows build supports local llama.cpp discovery, remote endpoints, CPU/RAM/process telemetry and NVIDIA GPU telemetry through NVML. Validation on a physical Windows NVIDIA GPU is pending.
-- **Backends:** llama.cpp Prometheus `/metrics` and Strata JSON `/metrics` are detected from their responses, not merely from a reachable URL. Strata endpoints must be configured explicitly. Strata does not expose instantaneous prefill throughput; older slot schemas also lack current context occupancy.
-- **SGLang:** Configure the server URL explicitly and enable its Prometheus metrics with `--enable-metrics`. The dashboard uses the reported request counts, token counters, decode rate and context capacity. Slot-level fields depend on the backend exposing slot data.
-- **vLLM:** Configure the OpenAI-compatible server URL explicitly. The dashboard reads V1 Prometheus counters for request activity and token throughput. Live prefill requires the `local_compute` token series.
+- **Platforms:** Linux x86_64 and Windows x64 (portable ZIP; the release workflow builds it next to the cargo-dist Linux installer). The Windows build supports local llama.cpp discovery (`llama-server.exe`, `llama.exe`), remote endpoints of every backend, CPU/RAM/process telemetry and NVIDIA GPU telemetry through NVML. Linux-only sources (AMD and Intel GPUs, CPU temperature and power, load average, DRM fdinfo) show `—` on Windows. Validation on a physical Windows NVIDIA GPU is pending.
+- **WSL2:** runs as a Linux build. NVML in WSL2 lists no compute processes, so a server holding `/dev/dxg` with the CUDA driver loaded is attributed to the GPU when NVML sees exactly one. From the next release, known Intel hybrid desktop CPUs (12th–14th gen) show their real core count (i9-12900K: `16C/24T`) and the SYSTEM row leaves out POWER, temperature and IOW when the host does not report them.
+- **llama.cpp and Strata:** llama.cpp Prometheus `/metrics` and Strata JSON `/metrics` are detected from their responses, not merely from a reachable URL. Strata endpoints must be configured explicitly. Strata does not expose instantaneous prefill throughput; older slot schemas also lack current context occupancy.
+- **vLLM and SGLang:** discovered automatically on Linux, or configured explicitly. SGLang needs `--enable-metrics`. vLLM is read through its V1 Prometheus counters; live prefill requires the `local_compute` token series. Both batch requests without fixed slots, so the context meter shows the shared KV pool (`KV`), `SLOTS` reads `batched`, and `AVG (LIFE)`, `TIME` and `REQ (AVG)` come from the servers' own timing metrics.
 - **GPUs:** NVIDIA uses NVML on Linux and Windows. On Linux, AMD uses amdgpu sysfs/hwmon and Intel uses i915/xe sysfs/hwmon. Metrics vary by vendor, platform and driver. AMD hardware and NVIDIA MIG remain fixture-tested. See the [hardware support matrix](docs/HARDWARE_SUPPORT.md) and [backend compatibility reference](docs/BACKEND_VERSIONS.md).
 - **Remote servers:** LLM telemetry can come from remote endpoints. CPU, RAM, GPU and process panels describe the machine running OrsikTop, not the remote host. Remote server-to-GPU association remains unknown.
 - **Server limit:** at most 16 servers are polled. Extra configured endpoints are retained and marked **NOT MONITORED — limit reached**, not reported as offline.
-- **Terminal size:** the full dashboard needs at least **72×22** cells. A reduced layout works from **54×16**; smaller terminals show a resize notice. The full dashboard uses one layout at every size: GPU on top, LLM INFERENCE beside SYSTEM, then HISTORY (including the DECODE and PREFILL lanes) beside PROCESSES. The slot count is shown in the LLM panel title. Below 100 columns HISTORY takes the full width, and short terminals drop the HISTORY row.
-- **Measurements:** `CTX` is reported slot context occupancy, not request progress or exact physical KV-cache use. `REQUEST` describes the in-flight request. Unavailable values stay `—`.
-- **Configuration compatibility (unreleased changes on `main`):** additional servers are saved as a JSON array so URLs containing commas survive restart. Legacy comma-separated lists remain readable, but older OrsikTop versions cannot read the new format. See [configuration](docs/USAGE.md).
+- **Terminal size:** the full dashboard needs at least **72×22** cells. A reduced layout works from **54×16**; smaller terminals show a resize notice. The full dashboard uses one layout at every size: header and server strip, the multi-GPU table when there are two or more GPUs, GPU detail, LLM INFERENCE beside SYSTEM, then HISTORY (including the DECODE and PREFILL lanes) beside PROCESSES. The slot count is shown in the LLM panel title. Below 100 columns HISTORY takes the full width, and short terminals drop the HISTORY row.
+- **Measurements:** `CTX` is reported slot context occupancy, not request progress or exact physical KV-cache use. `REQUEST` describes the in-flight request. From the next release, process `RAM` is private memory (`RssAnon + RssShmem` on Linux), so a memory-mapped model file is not counted. Unavailable values stay `—`.
+- **Configuration compatibility:** since v0.4.5 additional servers are saved as a JSON array so URLs containing commas survive restart. Legacy comma-separated lists remain readable, but versions before 0.4.5 cannot read the new format. See [configuration](docs/USAGE.md).
 
 ## Troubleshooting
 
