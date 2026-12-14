@@ -125,6 +125,16 @@ impl UiState {
         }
     }
 
+    /// The server the user picked while it was offline, if any: auto
+    /// failover leaves that selection alone.
+    pub fn offline_server_pin(&self) -> Option<&str> {
+        self.offline_server_pin.as_deref()
+    }
+
+    pub fn set_offline_server_pin(&mut self, key: Option<String>) {
+        self.offline_server_pin = key;
+    }
+
     pub fn is_server_selector_open(&self) -> bool {
         self.server_selector_open
     }

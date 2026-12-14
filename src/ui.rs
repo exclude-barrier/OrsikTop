@@ -120,6 +120,8 @@ const BRIGHT_GREEN: Color = Color::Rgb(86, 211, 100);
 const BORDER: Color = Color::Rgb(48, 54, 61);
 const INNER: Color = Color::Rgb(38, 44, 54);
 const MUTED: Color = Color::Rgb(125, 133, 144);
+/// Hints and held values: one step quieter than `MUTED`.
+const DIM_TEXT: Color = Color::Rgb(88, 96, 105);
 const YELLOW: Color = Color::Rgb(227, 179, 65);
 const ORANGE: Color = Color::Rgb(219, 109, 40);
 const RED: Color = Color::Rgb(248, 81, 73);
@@ -204,6 +206,8 @@ pub struct UiState {
     settings_error: Option<String>,
     /// Multi-server selector: open state and highlighted row.
     server_selector_open: bool,
+    /// Server picked in the selector while offline (kept by auto failover).
+    offline_server_pin: Option<String>,
     server_selector_index: usize,
     /// Snapshots dropped because their bounded channel was full. Shown in the
     /// footer only when nonzero, so healthy runs keep the normal status line.
@@ -261,6 +265,7 @@ impl Default for UiState {
             settings_server_error: None,
             settings_error: None,
             server_selector_open: false,
+            offline_server_pin: None,
             server_selector_index: 0,
             fast_snapshot_drops: 0,
             llm_snapshot_drops: 0,

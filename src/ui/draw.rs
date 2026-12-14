@@ -644,7 +644,21 @@ pub(super) fn server_strip_line(
     )];
     let mut used = head.chars().count();
     let tail_reserve = 24;
-    for (index, server) in servers.iter().enumerate() {
+    // Offline servers other than the selected one collapse into one
+    // `○ N offline` chip at the end, so a dead endpoint does not take the
+    // strip's first place. Chips keep their selector numbers.
+    let is_offline = |server: &ServerSummary| !server.connected && !server.reconnecting;
+    let collapsed = servers
+        .iter()
+        .filter(|server| is_offline(server) && server.key != selected)
+        .count();
+    let shown: Vec<(usize, &ServerSummary)> = servers
+        .iter()
+        .enumerate()
+        .filter(|(_, server)| !is_offline(server) || server.key == selected)
+        .collect();
+    let mut truncated = false;
+    for (position, &(index, server)) in shown.iter().enumerate() {
         let (dot, state, color) = server_chip_state(server);
         let label = fit_cell(&server.label, 22);
         let chip_width = 1
@@ -656,17 +670,20 @@ pub(super) fn server_strip_line(
             + 1
             + state.chars().count()
             + 2;
-        let remaining = servers.len() - index;
-        if used + chip_width + if remaining > 1 { tail_reserve } else { 0 } > width {
-            let offline = servers[index..]
+        let remaining = shown.len() - position;
+        let reserve = remaining > 1 || collapsed > 0;
+        if used + chip_width + if reserve { tail_reserve } else { 0 } > width {
+            let offline = shown[position..]
                 .iter()
-                .filter(|s| !s.connected && !s.reconnecting)
-                .count();
-            let mut more = format!(" +{remaining} more");
+                .filter(|(_, s)| is_offline(s))
+                .count()
+                + collapsed;
+            let mut more = format!(" +{} more", remaining + collapsed);
             if offline > 0 {
                 more.push_str(&format!(" ({offline} offline)"));
             }
             spans.push(Span::styled(more, Style::default().fg(MUTED)));
+            truncated = true;
             break;
         }
         let is_selected = server.key == selected;
@@ -687,6 +704,13 @@ pub(super) fn server_strip_line(
         spans.push(Span::styled(format!(" {state} "), bg.fg(color)));
         spans.push(Span::styled("│", Style::default().fg(BORDER)));
         used += chip_width;
+    }
+    if collapsed > 0 && !truncated {
+        spans.push(Span::styled(" ○ ", Style::default().fg(RED)));
+        spans.push(Span::styled(
+            format!("{collapsed} offline "),
+            Style::default().fg(MUTED),
+        ));
     }
     if overflow_count > 0 {
         spans.push(Span::styled(

@@ -233,3 +233,38 @@ fn http_outage_and_partial_recovery_leave_a_gap_without_a_decode_spike() {
     assert!(columns[8..12].iter().all(Option::is_none));
     assert_eq!(columns[12], samples[6].generation_tps);
 }
+
+#[test]
+fn zoom_range_spans_the_window_in_whole_tens() {
+    use super::super::history::zoom_range;
+    let now = Instant::now();
+    let series = |values: &[f64]| {
+        values
+            .iter()
+            .map(|&value| TimedSample { at: now, value })
+            .collect::<VecDeque<_>>()
+    };
+    // A flat 10 % RAM line gets 0–20 %, not a 0–100 % sliver.
+    assert_eq!(zoom_range(&series(&[10.0, 10.2])), Some((0.0, 20.0)));
+    // Near the top the range stays inside 100 %.
+    assert_eq!(zoom_range(&series(&[96.0])), Some((80.0, 100.0)));
+    assert_eq!(zoom_range(&series(&[40.0, 62.0])), Some((30.0, 70.0)));
+    assert_eq!(zoom_range(&VecDeque::new()), None);
+}
+
+#[test]
+fn last_active_rate_skips_trailing_zeros() {
+    use super::super::history::last_active_rate;
+    let now = Instant::now();
+    let history: VecDeque<_> = [3100.0, 0.0, 0.0]
+        .into_iter()
+        .map(|value| TimedSample { at: now, value })
+        .collect();
+    assert_eq!(last_active_rate(&history), Some(3100.0));
+    let idle: VecDeque<_> = [TimedSample {
+        at: now,
+        value: 0.0,
+    }]
+    .into();
+    assert_eq!(last_active_rate(&idle), None);
+}
