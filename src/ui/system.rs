@@ -188,7 +188,16 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             meter_width,
             SYS_ACCENT,
             format!("{:>4.1}%", clamp_percent(system.cpu_usage)),
-            vec![value_span(&frequency, MUTED)],
+            // WSL2 and most VMs have no live clock: leave the slot empty
+            // rather than show a lone dash.
+            if system
+                .cpu_frequency_mhz
+                .is_some_and(|value| value.is_finite() && value > 0.0)
+            {
+                vec![value_span(&frequency, MUTED)]
+            } else {
+                vec![]
+            },
         ),
         match ram_pct {
             Some(pct) => meter_line(
