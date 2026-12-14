@@ -345,11 +345,28 @@ fn run_uninstall(purge: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn is_cargo_install_dir(dir: &Path) -> bool {
-    dir.file_name().is_some_and(|name| name == "bin")
-        && dir
-            .parent()
-            .and_then(|parent| parent.file_name())
-            .is_some_and(|name| name == ".cargo")
+    let cargo_home = std::env::var_os("CARGO_HOME").filter(|value| !value.is_empty());
+    is_cargo_bin_dir(dir, cargo_home.as_deref().map(Path::new))
+}
+
+/// `dir` is Cargo's install directory: `$CARGO_HOME/bin` when `CARGO_HOME` is
+/// set, otherwise (and as a fallback) the default `~/.cargo/bin`.
+fn is_cargo_bin_dir(dir: &Path, cargo_home: Option<&Path>) -> bool {
+    if dir.file_name().is_none_or(|name| name != "bin") {
+        return false;
+    }
+    let Some(parent) = dir.parent() else {
+        return false;
+    };
+    parent.file_name().is_some_and(|name| name == ".cargo")
+        || cargo_home.is_some_and(|home| same_dir(parent, home))
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -673,8 +690,23 @@ mod tests {
     fn cargo_install_dir_is_recognized() {
         let cargo_dir = Path::new("/home/user/.cargo/bin");
         let other_dir = Path::new("/home/user/.local/bin");
-        assert!(is_cargo_install_dir(cargo_dir));
-        assert!(!is_cargo_install_dir(other_dir));
+        assert!(is_cargo_bin_dir(cargo_dir, None));
+        assert!(!is_cargo_bin_dir(other_dir, None));
+    }
+
+    #[test]
+    fn custom_cargo_home_is_recognized() {
+        let home = Path::new("/opt/rust/cargo");
+        assert!(is_cargo_bin_dir(
+            Path::new("/opt/rust/cargo/bin"),
+            Some(home)
+        ));
+        assert!(is_cargo_bin_dir(
+            Path::new("/home/user/.cargo/bin"),
+            Some(home)
+        ));
+        assert!(!is_cargo_bin_dir(Path::new("/opt/rust/cargo"), Some(home)));
+        assert!(!is_cargo_bin_dir(Path::new("/usr/local/bin"), Some(home)));
     }
 
     #[cfg(unix)]
