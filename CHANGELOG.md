@@ -28,6 +28,7 @@ All notable changes to OrsikTop will be documented here.
 - RAM and VRAM history lanes use their own y range (shown next to the value, e.g. `13% 0–20`) so a flat series is no longer a thin band.
 - Snapshot queues between the workers and the UI keep the newest readings when full ("latest wins"), so the dashboard resumes with current values after a stalled terminal instead of working through stale ones.
 - SECURITY.md names the supported versions without version numbers; README and USAGE describe the current mockup-A layout.
+- README covers the Windows ZIP, automatic vLLM and SGLang discovery, WSL2, the server strip with auto failover and the multi-GPU table, with new screenshots (including `assets/multi-gpu.png`).
 
 ## [0.6.0] - 2026-12-10
 
