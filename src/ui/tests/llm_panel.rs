@@ -1318,7 +1318,20 @@ fn wide_panel_puts_mtp_spec_sample_link_beside_the_table() {
         ..Default::default()
     };
     let text = render_llm_panel(&llm, 100, 14);
-    for needle in ["MTP      off", "SPEC     off", "SAMPLE", "LINK     online"] {
+    for needle in ["SAMPLE", "LINK     online"] {
+        assert!(text.contains(needle), "{needle} missing:\n{text}");
+    }
+    // A server without speculative decoding shows no MTP/SPEC rows.
+    assert!(!text.contains("MTP"), "{text}");
+    assert!(!text.contains("SPEC"), "{text}");
+    let mtp = LlmStats {
+        spec_enabled: true,
+        spec_is_mtp: true,
+        spec_n_max: Some(2),
+        ..llm.clone()
+    };
+    let text = render_llm_panel(&mtp, 100, 14);
+    for needle in ["MTP      on · 2", "SPEC     on"] {
         assert!(text.contains(needle), "{needle} missing:\n{text}");
     }
     // Mockup A has no SLOTS row: the count is in the title.

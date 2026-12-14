@@ -11,9 +11,20 @@ All notable changes to OrsikTop will be documented here.
 - Server URLs that differ only in their `#fragment` count as the same server, so they no longer bypass duplicate detection or take a second slot of the 16-server limit.
 - The server editor rejects URLs with schemes other than `http` and `https` (for example `ftp://`, `file://`, `ws://`), which the poller could never reach.
 - A failed attempt to start a per-server poll thread no longer panics the LLM worker; the server is retried on the next cycle.
+- **Process RAM no longer counts a memory-mapped model.** The RAM column showed RSS, which includes the file-backed pages of an mmapped GGUF: llama-server read 25 GiB while the system had 3 GiB in use. It now shows private memory (`RssAnon + RssShmem` on Linux, the smaller of working set and private bytes on Windows).
+- The SYSTEM load row leaves out POWER, temperature and IOW when the host does not report them (WSL2, Windows) instead of printing dashes that the frame cut off.
+
+### Added
+
+- **Auto failover between servers.** When the selected server goes offline and another monitored server is online, the dashboard switches to the first online one. A server picked in the selector while it was already offline stays selected.
 
 ### Changed
 
+- The server strip folds offline servers (other than the selected one) into one `○ N offline` chip at the end.
+- DECODE and PREFILL in the KPI row show the last rate of the 60 s window, dimmed and marked `last`, while their phase is idle, instead of `0.0`.
+- MTP and SPEC rows (and `MTP OFF · ACC —` on narrow panels) are hidden when the server reports no speculative decoding.
+- The per-core list has a legend (`thread · load %`) and a `%` on each value; the heatmap fallback names its glyph steps.
+- RAM and VRAM history lanes use their own y range (shown next to the value, e.g. `13% 0–20`) so a flat series is no longer a thin band.
 - Snapshot queues between the workers and the UI keep the newest readings when full ("latest wins"), so the dashboard resumes with current values after a stalled terminal instead of working through stale ones.
 - SECURITY.md names the supported versions without version numbers; README and USAGE describe the current mockup-A layout.
 

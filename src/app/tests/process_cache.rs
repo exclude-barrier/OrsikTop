@@ -62,7 +62,9 @@ fn multithreaded_process_has_one_row_with_group_memory_and_thread_count() {
             .iter()
             .all(|tid| rows.iter().all(|row| row.pid != *tid)));
         assert!(rows[0].threads.is_some_and(|count| count >= 4));
-        assert_eq!(rows[0].memory_bytes, system.process(pid).unwrap().memory());
+        // The RAM column is private memory (RssAnon + RssShmem): never more
+        // than the RSS, which also counts mapped files.
+        assert!(rows[0].memory_bytes <= system.process(pid).unwrap().memory());
         assert!(rows[0].memory_bytes > 0);
         assert!(!rows[0].program.is_empty());
         drop(releases);

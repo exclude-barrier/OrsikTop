@@ -1,4 +1,6 @@
 //! Extracted from the former monolithic `ui.rs`. Behavior-preserving split.
+use super::history::last_active_rate;
+use super::DIM_TEXT;
 use std::time::Instant;
 
 use ratatui::{
@@ -283,8 +285,13 @@ pub(super) fn draw_llm(
         }
     };
     // RUN/WAIT sit in the QUEUE figure of the KPI row.
-    append("", &mtp, mtp_color);
-    let acceptance_in_state = append(acc_label, acc, acc_color);
+    // MTP / ACC only when the server reports speculative decoding; a plain
+    // server would only show `MTP OFF · ACC —`.
+    let spec_reported = llm.spec_is_mtp || llm.spec_enabled || acceptance_text.is_some();
+    if spec_reported {
+        append("", &mtp, mtp_color);
+    }
+    let acceptance_in_state = spec_reported && append(acc_label, acc, acc_color);
     if inner.width >= 82 {
         append("CACHE ", &cache, cache_color);
     }
@@ -329,39 +336,58 @@ pub(super) fn draw_llm(
         kpi_label("QUEUE"),
     ]);
     // Number in the accent while it moves, unit muted (mockup A).
-    let kpi_rate = |value: Option<f64>, active: bool| {
-        let (number, color) = match value {
-            Some(value) => (
-                if value.is_finite() && value < 1_000.0 {
-                    format!("{:.1}", value.max(0.0))
-                } else {
-                    compact_rate(value)
-                },
-                if active { LLM_ACCENT } else { WHITE },
-            ),
-            None => ("—".to_string(), MUTED),
+    // A phase that is idle right now shows its last rate of the window,
+    // dimmed and marked `last`, rather than a bare 0.0 (PREFILL while the
+    // request decodes, DECODE while the next prompt is read).
+    let kpi_rate = |value: Option<f64>, active: bool, held: Option<f64>| {
+        let held = held.filter(|_| fresh && !active && value.is_some_and(|v| v <= 0.05));
+        let shown = held.or(value);
+        let rate_text = |value: f64| {
+            if value.is_finite() && value < 1_000.0 {
+                format!("{:.1}", value.max(0.0))
+            } else {
+                compact_rate(value)
+            }
+        };
+        let (number, color) = match (shown, held.is_some()) {
+            (Some(value), true) => (rate_text(value), DIM_TEXT),
+            (Some(value), false) => (rate_text(value), if active { LLM_ACCENT } else { WHITE }),
+            (None, _) => ("—".to_string(), MUTED),
         };
         let mut style = Style::default().fg(color);
         if active {
             style = style.add_modifier(Modifier::BOLD);
         }
-        let used = 1 + number.chars().count() + " tok/s".len();
+        let unit = if held.is_some() {
+            " tok/s last"
+        } else {
+            " tok/s"
+        };
+        let used = 1 + number.chars().count() + unit.len();
         vec![
             Span::raw(" "),
             Span::styled(number, style),
             Span::styled(
                 format!(
                     "{:<width$}",
-                    " tok/s",
-                    width = kpi_width.saturating_sub(used) + 6
+                    unit,
+                    width = kpi_width.saturating_sub(used) + unit.len()
                 ),
-                Style::default().fg(MUTED),
+                Style::default().fg(if held.is_some() { DIM_TEXT } else { MUTED }),
             ),
         ]
     };
     let count = |value: Option<f64>| value.map_or_else(|| "—".to_string(), |v| format!("{v:.0}"));
-    let mut kpi_values = kpi_rate(llm.generation_tps, tg_active);
-    kpi_values.extend(kpi_rate(llm.prompt_tps, pp_active));
+    let mut kpi_values = kpi_rate(
+        llm.generation_tps,
+        tg_active,
+        last_active_rate(&state.llm_history.decode),
+    );
+    kpi_values.extend(kpi_rate(
+        llm.prompt_tps,
+        pp_active,
+        last_active_rate(&state.llm_history.prefill),
+    ));
     kpi_values.push(kpi_value(&ctx_kpi.0, ctx_kpi.1, true));
     // `2 run · 1 wait`, or `2 · 1` when the column is too narrow for words.
     let (run, wait) = (count(llm.active_requests), count(llm.deferred_requests));
@@ -453,16 +479,17 @@ pub(super) fn draw_llm(
     } else {
         "off".to_string()
     };
-    let side: Vec<Vec<Span<'static>>> = vec![
-        vec![],
-        vec![
-            label_span("MTP      "),
-            value_span(&mtp_side, if llm.spec_is_mtp { WHITE } else { MUTED }),
-        ],
-        vec![
+    let mut side: Vec<Vec<Span<'static>>> = vec![vec![]];
+    if llm.spec_is_mtp {
+        side.push(vec![label_span("MTP      "), value_span(&mtp_side, WHITE)]);
+    }
+    if llm.spec_enabled || acceptance_text.is_some() {
+        side.push(vec![
             label_span("SPEC     "),
             value_span(&spec_side, if llm.spec_enabled { acc_color } else { MUTED }),
-        ],
+        ]);
+    }
+    side.extend([
         vec![label_span("SAMPLE   "), value_span(&sample, MUTED)],
         vec![
             label_span("LINK     "),
@@ -470,7 +497,7 @@ pub(super) fn draw_llm(
             Span::styled(" · ", Style::default().fg(MUTED)),
             value_span(&link_age, link_color),
         ],
-    ];
+    ]);
     let cache_tokens = cached_total
         .map(|value| format!("{} tok", grouped_f64(value)))
         .unwrap_or_else(|| "—".to_string());

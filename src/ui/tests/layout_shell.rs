@@ -1331,7 +1331,13 @@ fn server_strip_shows_each_server_state_and_collapses_overflow() {
     let wide = text(server_strip_line(&servers, "qwen", 0, 160));
     assert!(wide.contains("1 qwen 42.7 t/s"), "{wide}");
     assert!(wide.contains("2 gemma stale"), "{wide}");
-    assert!(wide.contains("3 remote offline"), "{wide}");
+    // An offline server that is not selected collapses into one chip.
+    assert!(!wide.contains("remote"), "{wide}");
+    assert!(wide.contains("○ 1 offline"), "{wide}");
+    // Selected, it keeps its own chip.
+    let picked = text(server_strip_line(&servers, "remote", 0, 160));
+    assert!(picked.contains("3 remote offline"), "{picked}");
+    assert!(!picked.contains("○ 1 offline"), "{picked}");
 
     let narrow = text(server_strip_line(&servers, "qwen", 0, 60));
     assert!(narrow.contains("+2 more (1 offline)"), "{narrow}");
@@ -1364,4 +1370,29 @@ fn gpu_rows_drop_whole_fields_instead_of_cutting_words() {
     assert!(!text.contains("PST"), "no half field: {text}");
     // Enough room: nothing is dropped.
     assert_eq!(drop_overflowing_fields(line, 80).spans.len(), 3);
+}
+
+#[test]
+fn load_row_leaves_out_unknown_power_and_iowait() {
+    let mut system = SystemStats {
+        cpu_usage: 46.0,
+        per_cpu_usage: vec![10.0; 24],
+        load_one: Some(3.24),
+        load_five: Some(1.03),
+        load_fifteen: Some(0.39),
+        memory_total_bytes: 33_000_000_000,
+        memory_used_bytes: 3_400_000_000,
+        ..SystemStats::default()
+    };
+    let rows = render_system_rows(&system, 60, 14).join("\n");
+    assert!(rows.contains("LOAD 3.24 / 1.03 / 0.39"), "{rows}");
+    assert!(!rows.contains("POWER"), "{rows}");
+    assert!(!rows.contains("IOW"), "{rows}");
+    assert!(rows.contains("thread · load %"), "{rows}");
+
+    system.cpu_power_w = Some(118.0);
+    system.io_wait_pct = Some(0.4);
+    let rows = render_system_rows(&system, 60, 14).join("\n");
+    assert!(rows.contains("POWER 118.0 W"), "{rows}");
+    assert!(rows.contains("IOW 0.4%"), "{rows}");
 }

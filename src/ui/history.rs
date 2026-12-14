@@ -135,6 +135,18 @@ pub(super) fn draw_llm_rate_history_column(
     );
 }
 
+/// The most recent rate above zero within the history window: what the KPI
+/// row shows, dimmed, while the other phase runs (PREFILL during decode and
+/// vice versa) instead of a bare `0.0`.
+pub(super) fn last_active_rate(history: &VecDeque<TimedSample>) -> Option<f64> {
+    history
+        .iter()
+        .rev()
+        .take_while(|sample| sample.at.elapsed() <= HISTORY_WINDOW)
+        .find(|sample| sample.value.is_finite() && sample.value > 0.05)
+        .map(|sample| sample.value)
+}
+
 pub(super) fn llm_rate_history_has_activity(history: &VecDeque<TimedSample>) -> bool {
     history.iter().any(|sample| {
         sample.at.elapsed() <= HISTORY_WINDOW && sample.value.is_finite() && sample.value > 0.05
@@ -175,7 +187,8 @@ pub(super) fn draw_history(
             state.last_host_sample_at,
             GPU_ACCENT,
             2,
-        ),
+        )
+        .zoomed(),
         HistoryLane::rate(
             "DECODE",
             &state.llm_history.decode,
@@ -203,7 +216,8 @@ pub(super) fn draw_history(
             state.last_host_sample_at,
             SYS_ACCENT,
             5,
-        ),
+        )
+        .zoomed(),
     ];
     let lanes: Vec<HistoryLane> = lanes
         .into_iter()
@@ -238,6 +252,9 @@ struct HistoryLane<'a> {
     observed_at: Option<Instant>,
     color: Color,
     rate: bool,
+    /// Percent lane on its own range instead of 0–100 % (slow, flat
+    /// series such as RAM or VRAM would otherwise be one flat band).
+    zoom: bool,
     priority: usize,
 }
 
@@ -255,8 +272,14 @@ impl<'a> HistoryLane<'a> {
             observed_at,
             color,
             rate: false,
+            zoom: false,
             priority,
         }
+    }
+
+    fn zoomed(mut self) -> Self {
+        self.zoom = true;
+        self
     }
 
     fn rate(
@@ -272,6 +295,7 @@ impl<'a> HistoryLane<'a> {
             observed_at,
             color,
             rate: true,
+            zoom: false,
             priority,
         }
     }
@@ -296,6 +320,7 @@ pub(super) fn draw_single_history_lane(
         observed_at,
         color,
         rate,
+        zoom: false,
         priority: 0,
     };
     draw_history_lane(frame, area, &lane);
@@ -311,14 +336,23 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
         (Some(value), true) => format!("{} tok/s", compact_rate(value)),
         (Some(value), false) => format!("{value:.0}%"),
     };
+    // A zoomed lane names its y range beside the value: `13% 0–20`.
+    let range = lane.zoom.then(|| zoom_range(lane.history)).flatten();
     let mut label = vec![Line::from(Span::styled(
         format!(" {}", lane.title),
         Style::default().fg(MUTED),
     ))];
-    label.push(Line::from(Span::styled(
+    let mut value_line = vec![Span::styled(
         format!(" {value}"),
         Style::default().fg(lane.color).add_modifier(Modifier::BOLD),
-    )));
+    )];
+    if let Some((low, high)) = range {
+        let text = format!(" {low:.0}–{high:.0}");
+        if value.chars().count() + 1 + text.chars().count() <= LANE_LABEL_WIDTH as usize {
+            value_line.push(Span::styled(text, Style::default().fg(super::DIM_TEXT)));
+        }
+    }
+    label.push(Line::from(value_line));
     // Rate lanes also name the measured 60 s peak the graph is scaled to.
     if lane.rate && latest.is_some() && area.height >= 4 {
         label.push(Line::from(Span::styled(
@@ -346,18 +380,19 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
     if lane.rate && !llm_rate_history_has_activity(lane.history) {
         return;
     }
-    let scale = if lane.rate {
-        history_max(lane.history).max(1.0)
+    let (low, high) = if lane.rate {
+        (0.0, history_max(lane.history).max(1.0))
     } else {
-        100.0
+        range.unwrap_or((0.0, 100.0))
     };
     frame.render_widget(
-        Paragraph::new(trend_lines_scaled(
+        Paragraph::new(trend_lines_range(
             lane.history,
             graph.width as usize,
             graph.height as usize,
             lane.color,
-            scale,
+            low,
+            high,
         )),
         graph,
     );
@@ -373,11 +408,51 @@ pub(super) fn trend_lines(
     trend_lines_scaled(history, width, height, color, 100.0)
 }
 
+/// The y range of a zoomed percent lane: the 60 s min/max padded by 5 points
+/// and widened to whole tens, at least 20 points tall, within 0–100 %. A
+/// lane with no reading has no range.
+pub(super) fn zoom_range(history: &VecDeque<TimedSample>) -> Option<(f64, f64)> {
+    let values = history
+        .iter()
+        .filter(|sample| sample.at.elapsed() <= HISTORY_WINDOW && sample.value.is_finite())
+        .map(|sample| sample.value.clamp(0.0, 100.0));
+    let (min, max) = values.fold(None, |range: Option<(f64, f64)>, value| {
+        Some(range.map_or((value, value), |(lo, hi)| (lo.min(value), hi.max(value))))
+    })?;
+    let mut low = ((min - 5.0) / 10.0).floor() * 10.0;
+    let mut high = ((max + 5.0) / 10.0).ceil() * 10.0;
+    if high - low < 20.0 {
+        let grow = (20.0 - (high - low)) / 2.0;
+        low -= grow;
+        high += grow;
+    }
+    if low < 0.0 {
+        high -= low;
+        low = 0.0;
+    }
+    if high > 100.0 {
+        low = (low - (high - 100.0)).max(0.0);
+        high = 100.0;
+    }
+    Some((low, high))
+}
+
 pub(super) fn trend_lines_scaled(
     history: &VecDeque<TimedSample>,
     width: usize,
     height: usize,
     color: Color,
+    scale_max: f64,
+) -> Vec<Line<'static>> {
+    trend_lines_range(history, width, height, color, 0.0, scale_max)
+}
+
+pub(super) fn trend_lines_range(
+    history: &VecDeque<TimedSample>,
+    width: usize,
+    height: usize,
+    color: Color,
+    scale_min: f64,
     scale_max: f64,
 ) -> Vec<Line<'static>> {
     // Filled area graph: one column per cell, eight vertical steps per row
@@ -386,14 +461,14 @@ pub(super) fn trend_lines_scaled(
     const STEPS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let width = width.max(1);
     let height = height.max(1);
-    let scale_max = scale_max.max(f64::EPSILON);
+    let span = (scale_max - scale_min).max(f64::EPSILON);
     let columns = resample_history(history, width, Instant::now());
     let sub_height = height * 8;
     let levels: Vec<usize> = columns
         .iter()
         .map(|sample| match sample {
             Some(sample) => {
-                let normalized = (sample / scale_max).clamp(0.0, 1.0);
+                let normalized = ((sample - scale_min) / span).clamp(0.0, 1.0);
                 let filled = (normalized * sub_height as f64).round() as usize;
                 if *sample > 0.0 { filled.max(1) } else { filled }.min(sub_height)
             }

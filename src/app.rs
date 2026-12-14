@@ -42,7 +42,7 @@ mod workers;
 pub(crate) use channels::snapshot_channel;
 use channels::{drain_try_recv, join_bounded, try_send_snapshot};
 pub(crate) use channels::{SnapshotReceiver, SnapshotSender};
-use loop_events::{handle_key_event, handle_mouse_event, pump_snapshots};
+use loop_events::{apply_server_selection, handle_key_event, handle_mouse_event, pump_snapshots};
 #[cfg(test)]
 use workers::next_cycle_target;
 #[cfg(test)]
@@ -50,9 +50,9 @@ use workers::poll_with_panic_report;
 use workers::{spawn_fast_worker, spawn_llm_worker};
 
 pub(crate) use server::{
-    build_server_summaries, map_server_identity, publish_selected_mapping, rebuild_poll_slots,
-    selected_identity_of, stabilize_llm_sample, sync_server_set, update_resolved_server,
-    LlmCommand, LlmPollSlot,
+    auto_failover_target, build_server_summaries, map_server_identity, publish_selected_mapping,
+    rebuild_poll_slots, selected_identity_of, server_is_offline, stabilize_llm_sample,
+    sync_server_set, update_resolved_server, LlmCommand, LlmPollSlot,
 };
 #[cfg(test)]
 pub(crate) use server::{changed_identity_keys, reconcile_server, ServerChange};
@@ -260,6 +260,34 @@ pub fn run(
             &mut ui_state,
             &mut scheduler,
         )?;
+
+        // A pinned server that came back online is no longer a deliberate
+        // offline pick; a later outage may fail over again.
+        if ui_state
+            .offline_server_pin()
+            .is_some_and(|pin| registry.get(pin).is_some_and(|stats| stats.connected))
+        {
+            ui_state.set_offline_server_pin(None);
+        }
+        // Auto failover: an offline selected server gives way to the first
+        // online one, so a dead default does not leave the dashboard empty.
+        if let Some(key) =
+            auto_failover_target(&order, &registry, &selected, ui_state.offline_server_pin())
+        {
+            apply_server_selection(
+                &key,
+                &mut selected,
+                &registry,
+                &server_list,
+                &mut mapping_generation,
+                &server_identity_tx,
+                &mut snapshot,
+                &mut ui_state,
+            );
+            snapshot.servers =
+                build_server_summaries(&order, &endpoints, &registry, &ui_state, Instant::now());
+            scheduler.mark_dirty();
+        }
 
         // S16: an auto-discovered server is dynamic — it can restart on the
         // same port (new PID) or exit entirely during a run. Re-resolve on a
