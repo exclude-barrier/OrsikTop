@@ -51,8 +51,8 @@ use workers::{spawn_fast_worker, spawn_llm_worker};
 
 pub(crate) use server::{
     auto_failover_target, build_server_summaries, map_server_identity, publish_selected_mapping,
-    rebuild_poll_slots, selected_identity_of, server_is_offline, stabilize_llm_sample,
-    sync_server_set, update_resolved_server, LlmCommand, LlmPollSlot,
+    rebuild_poll_slots, selected_identity_of, stabilize_llm_sample, sync_server_set,
+    update_resolved_server, LlmCommand, LlmPollSlot,
 };
 #[cfg(test)]
 pub(crate) use server::{changed_identity_keys, reconcile_server, ServerChange};
@@ -263,10 +263,14 @@ pub fn run(
 
         // A pinned server that came back online is no longer a deliberate
         // offline pick; a later outage may fail over again.
-        if ui_state
-            .offline_server_pin()
-            .is_some_and(|pin| registry.get(pin).is_some_and(|stats| stats.connected))
-        {
+        // A pin for a server that is no longer selected (a server-set
+        // change moved the selection) is stale as well.
+        if ui_state.offline_server_pin().is_some_and(|pin| {
+            pin != selected
+                || registry
+                    .get(pin)
+                    .is_some_and(|stats| stats.connected && !stats.reconnecting)
+        }) {
             ui_state.set_offline_server_pin(None);
         }
         // Auto failover: an offline selected server gives way to the first

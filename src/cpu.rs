@@ -200,30 +200,39 @@ fn cpuinfo_has_flag(cpuinfo: &str, flag: &str) -> bool {
 /// SKU in the cleaned model name. Only used when a hypervisor hides the
 /// hybrid layout; suffixes (K, KF, KS, F) share the layout of their base SKU.
 pub(crate) fn known_hybrid_layout(model: &str) -> Option<(usize, usize)> {
-    const LAYOUTS: &[(&str, (usize, usize))] = &[
-        ("12900", (8, 8)),
-        ("12700", (8, 4)),
-        ("12600K", (6, 4)),
-        ("13900", (8, 16)),
-        ("13700", (8, 8)),
-        ("13600K", (6, 8)),
-        ("13500", (6, 8)),
-        ("13400", (6, 4)),
-        ("14900", (8, 16)),
-        ("14700", (8, 12)),
-        ("14600K", (6, 8)),
-        ("14500", (6, 8)),
-        ("14400", (6, 4)),
+    // (SKU number, P-cores, E-cores, only the K/KF parts are hybrid)
+    const LAYOUTS: &[(&str, usize, usize, bool)] = &[
+        ("12900", 8, 8, false),
+        ("12700", 8, 4, false),
+        ("12600", 6, 4, true),
+        ("13900", 8, 16, false),
+        ("13700", 8, 8, false),
+        ("13600", 6, 8, false),
+        ("13500", 6, 8, false),
+        ("13400", 6, 4, false),
+        ("14900", 8, 16, false),
+        ("14700", 8, 12, false),
+        ("14600", 6, 8, false),
+        ("14500", 6, 8, false),
+        ("14400", 6, 4, false),
     ];
     let sku = model.split_whitespace().find_map(|word| {
         word.strip_prefix("i9-")
-            .or(word.strip_prefix("i7-"))
-            .or(word.strip_prefix("i5-"))
+            .or_else(|| word.strip_prefix("i7-"))
+            .or_else(|| word.strip_prefix("i5-"))
     })?;
+    let digits_end = sku.find(|c: char| !c.is_ascii_digit()).unwrap_or(sku.len());
+    let (number, suffix) = sku.split_at(digits_end);
+    // Desktop suffixes only: mobile parts (H, HX, P, U) share SKU numbers but
+    // not the layout (an i7-12700H is 6P+8E).
+    if !matches!(suffix, "" | "F" | "T" | "K" | "KF" | "KS") {
+        return None;
+    }
     LAYOUTS
         .iter()
-        .find(|(prefix, _)| sku.starts_with(prefix))
-        .map(|(_, layout)| *layout)
+        .find(|(sku_number, ..)| *sku_number == number)
+        .filter(|(.., k_only)| !k_only || suffix.starts_with('K'))
+        .map(|(_, p, e, _)| (*p, *e))
 }
 
 /// The CPUs to inspect: the kernel's online set when it can be read, otherwise
@@ -571,8 +580,11 @@ mod tests {
         assert_eq!(known_hybrid_layout("i9-12900K"), Some((8, 8)));
         assert_eq!(known_hybrid_layout("i7-14700KF"), Some((8, 12)));
         assert_eq!(known_hybrid_layout("i5-12600K"), Some((6, 4)));
-        // A non-hybrid i5-12600 (no K) and other vendors are not guessed.
+        // A non-hybrid i5-12600 (no K), mobile parts with the same number
+        // and other vendors are not guessed.
         assert_eq!(known_hybrid_layout("i5-12600"), None);
+        assert_eq!(known_hybrid_layout("i7-12700H"), None);
+        assert_eq!(known_hybrid_layout("i9-13900HX"), None);
         assert_eq!(known_hybrid_layout("Ryzen 9 7950X"), None);
     }
 

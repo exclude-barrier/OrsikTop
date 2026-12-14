@@ -358,7 +358,8 @@ pub(super) fn draw_llm(
         if active {
             style = style.add_modifier(Modifier::BOLD);
         }
-        let unit = if held.is_some() {
+        // `last` only where it fits the cell; the dim color still marks it.
+        let unit = if held.is_some() && 1 + number.chars().count() + 11 <= kpi_width {
             " tok/s last"
         } else {
             " tok/s"

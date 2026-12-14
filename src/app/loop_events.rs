@@ -248,11 +248,13 @@ pub(super) fn handle_key_event(
                                 snapshot,
                                 ui_state,
                             );
-                            // Picking a server that is already offline is a
+                            // Picking a server that is not online (offline,
+                            // in its reconnect hold or not yet sampled) is a
                             // deliberate choice: auto failover leaves it.
-                            ui_state.set_offline_server_pin(
-                                server_is_offline(registry, &key).then_some(key),
-                            );
+                            let online = registry
+                                .get(&key)
+                                .is_some_and(|stats| stats.connected && !stats.reconnecting);
+                            ui_state.set_offline_server_pin((!online).then_some(key));
                         }
                     }
                     ui_state.close_server_selector();
