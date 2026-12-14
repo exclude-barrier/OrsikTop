@@ -266,6 +266,8 @@ impl LlamaMonitor {
             &metrics,
             &["llamacpp:n_tokens_max", "llamacpp_n_tokens_max"],
         )
+        // A negative gauge would saturate to a real-looking 0 watermark.
+        .filter(|value| *value >= 0.0)
         .map(|value| value as u64);
         stats.spec_drafts_total =
             pick_metric_opt(&metrics, &["llamacpp:spec_decode_num_drafts_total"]);
@@ -311,8 +313,12 @@ impl LlamaMonitor {
             // No /metrics: leave the metric-derived throughput unavailable
             // rather than deriving it from zeroed counters, and drop the
             // counter baseline so the first sample after recovery cannot
-            // report a delta averaged over the whole outage.
+            // report a delta averaged over the whole outage. The last
+            // generated-token delta belongs to an earlier sample; keeping it
+            // would let a request that finishes during the outage be
+            // reconciled against it and report a fabricated decode rate.
             self.previous_metrics = PreviousMetricCounters::default();
+            self.generated_delta = None;
             (None, None)
         };
         match (slots_outcome, slots_received_at) {
