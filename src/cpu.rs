@@ -131,7 +131,7 @@ pub fn detect_topology<S: Sys>(logical_cpus: usize, sys: &S) -> CpuTopology {
     }
 
     let core_groups = read_core_groups(&indices, span, sys);
-    let physical_cores = count_unique_groups(&core_groups);
+    let mut physical_cores = count_unique_groups(&core_groups);
 
     let mut core_kinds = detect_kernel_core_groups(span, sys);
 
@@ -157,6 +157,18 @@ pub fn detect_topology<S: Sys>(logical_cpus: usize, sys: &S) -> CpuTopology {
         core_kinds.fill(CpuCoreKind::Unknown);
     }
 
+    // A hypervisor (WSL2, Hyper-V) hides the hybrid layout and presents
+    // `threads / 2` symmetric cores: an i9-12900K reads 12C/24T. For known
+    // Intel hybrid desktop parts the real core count is taken from the model
+    // when the guest sees all of its threads.
+    if !has_multiple_core_kinds(&core_kinds) && cpuinfo_has_flag(&cpuinfo, "hypervisor") {
+        if let Some((p, e)) = known_hybrid_layout(&model) {
+            if indices.len() == 2 * p + e {
+                physical_cores = Some(p + e);
+            }
+        }
+    }
+
     let performance_cores = count_kind_groups(&core_groups, &core_kinds, CpuCoreKind::Performance);
     let efficiency_cores = count_kind_groups(&core_groups, &core_kinds, CpuCoreKind::Efficiency);
     let low_power_cores = count_kind_groups(&core_groups, &core_kinds, CpuCoreKind::LowPower);
@@ -174,6 +186,44 @@ pub fn detect_topology<S: Sys>(logical_cpus: usize, sys: &S) -> CpuTopology {
         physical_core_groups,
         online,
     }
+}
+
+fn cpuinfo_has_flag(cpuinfo: &str, flag: &str) -> bool {
+    cpuinfo
+        .lines()
+        .find(|line| line.starts_with("flags"))
+        .and_then(|line| line.split_once(':'))
+        .is_some_and(|(_, flags)| flags.split_whitespace().any(|f| f == flag))
+}
+
+/// P- and E-core counts of Intel hybrid desktop CPUs (12th–14th gen), by the
+/// SKU in the cleaned model name. Only used when a hypervisor hides the
+/// hybrid layout; suffixes (K, KF, KS, F) share the layout of their base SKU.
+pub(crate) fn known_hybrid_layout(model: &str) -> Option<(usize, usize)> {
+    const LAYOUTS: &[(&str, (usize, usize))] = &[
+        ("12900", (8, 8)),
+        ("12700", (8, 4)),
+        ("12600K", (6, 4)),
+        ("13900", (8, 16)),
+        ("13700", (8, 8)),
+        ("13600K", (6, 8)),
+        ("13500", (6, 8)),
+        ("13400", (6, 4)),
+        ("14900", (8, 16)),
+        ("14700", (8, 12)),
+        ("14600K", (6, 8)),
+        ("14500", (6, 8)),
+        ("14400", (6, 4)),
+    ];
+    let sku = model.split_whitespace().find_map(|word| {
+        word.strip_prefix("i9-")
+            .or(word.strip_prefix("i7-"))
+            .or(word.strip_prefix("i5-"))
+    })?;
+    LAYOUTS
+        .iter()
+        .find(|(prefix, _)| sku.starts_with(prefix))
+        .map(|(_, layout)| *layout)
 }
 
 /// The CPUs to inspect: the kernel's online set when it can be read, otherwise
@@ -515,6 +565,43 @@ pub(crate) fn parse_cpu_list(text: &str) -> Option<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_hybrid_layouts_by_sku() {
+        assert_eq!(known_hybrid_layout("i9-12900K"), Some((8, 8)));
+        assert_eq!(known_hybrid_layout("i7-14700KF"), Some((8, 12)));
+        assert_eq!(known_hybrid_layout("i5-12600K"), Some((6, 4)));
+        // A non-hybrid i5-12600 (no K) and other vendors are not guessed.
+        assert_eq!(known_hybrid_layout("i5-12600"), None);
+        assert_eq!(known_hybrid_layout("Ryzen 9 7950X"), None);
+    }
+
+    #[test]
+    fn wsl_guest_reports_real_core_count_for_known_hybrid() {
+        let mut cpuinfo = String::new();
+        for cpu in 0..24 {
+            cpuinfo.push_str(&format!(
+                "processor\t: {cpu}\nvendor_id\t: GenuineIntel\n\
+                 model name\t: 12th Gen Intel(R) Core(TM) i9-12900K\n\
+                 flags\t\t: fpu sse hypervisor\ncore id\t\t: {}\n\n",
+                cpu / 2
+            ));
+        }
+        use crate::system::FixtureSys;
+        let mut sys = FixtureSys::default();
+        sys.file("/proc/cpuinfo", cpuinfo);
+        for cpu in 0..24 {
+            let pair = cpu / 2 * 2;
+            sys.file(
+                &format!("/sys/devices/system/cpu/cpu{cpu}/topology/core_cpus_list"),
+                format!("{pair},{}", pair + 1),
+            );
+        }
+        let topology = detect_topology(24, &sys);
+        assert!(topology.model.ends_with("i9-12900K"));
+        assert_eq!(topology.physical_cores, Some(16));
+        assert!(!topology.is_hybrid());
+    }
 
     #[test]
     fn parses_cpu_lists() {

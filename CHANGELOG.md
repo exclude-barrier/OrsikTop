@@ -12,6 +12,7 @@ All notable changes to OrsikTop will be documented here.
 - The server editor rejects URLs with schemes other than `http` and `https` (for example `ftp://`, `file://`, `ws://`), which the poller could never reach.
 - A failed attempt to start a per-server poll thread no longer panics the LLM worker; the server is retried on the next cycle.
 - **Process RAM no longer counts a memory-mapped model.** The RAM column showed RSS, which includes the file-backed pages of an mmapped GGUF: llama-server read 25 GiB while the system had 3 GiB in use. It now shows private memory (`RssAnon + RssShmem` on Linux, the smaller of working set and private bytes on Windows).
+- Under WSL2 and other hypervisors a known Intel hybrid desktop CPU (12th–14th gen) shows its real core count (i9-12900K: `16C/24T` instead of the guest's `12C/24T`). The CPU clock slot stays empty when the host has no live frequency.
 - The SYSTEM load row leaves out POWER, temperature and IOW when the host does not report them (WSL2, Windows) instead of printing dashes that the frame cut off.
 
 ### Added
