@@ -188,7 +188,16 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             meter_width,
             SYS_ACCENT,
             format!("{:>4.1}%", clamp_percent(system.cpu_usage)),
-            vec![value_span(&frequency, MUTED)],
+            // WSL2 and most VMs have no live clock: leave the slot empty
+            // rather than show a lone dash.
+            if system
+                .cpu_frequency_mhz
+                .is_some_and(|value| value.is_finite() && value > 0.0)
+            {
+                vec![value_span(&frequency, MUTED)]
+            } else {
+                vec![]
+            },
         ),
         match ram_pct {
             Some(pct) => meter_line(
@@ -219,50 +228,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             ),
             None => unavailable_meter_line("SWAP", meter_width, vec![]),
         },
-        Line::from(vec![
-            label_span(" LOAD "),
-            value_span(
-                &load_average_text(system),
-                if system.load_one.is_some() {
-                    WHITE
-                } else {
-                    MUTED
-                },
-            ),
-            label_span("  POWER "),
-            value_span(
-                &power,
-                if system.cpu_power_w.is_some() {
-                    WHITE
-                } else {
-                    MUTED
-                },
-            ),
-            // An unknown temperature next to an unknown power reads as a
-            // stray dash: only a real reading is shown.
-            label_span(if system.cpu_temperature_c.is_some() {
-                "  "
-            } else {
-                ""
-            }),
-            value_span(
-                if system.cpu_temperature_c.is_some() {
-                    &temperature
-                } else {
-                    ""
-                },
-                temperature_tint,
-            ),
-            label_span("  IOW "),
-            value_span(
-                &io_wait,
-                if system.io_wait_pct.unwrap_or(0.0) >= 10.0 {
-                    YELLOW
-                } else {
-                    MUTED
-                },
-            ),
-        ]),
+        load_line(system, &power, &temperature, temperature_tint, &io_wait),
         Line::from(""),
     ];
     // The LOAD row drops whole trailing `LABEL value` pairs (IOW first) rather
@@ -287,9 +253,17 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
         inner.width,
         core_rows,
     ) {
-        lines.push(Line::from(label_span(" CORES")));
+        lines.push(Line::from(vec![
+            label_span(" CORES"),
+            Span::styled("  thread · load %", Style::default().fg(super::DIM_TEXT)),
+        ]));
         lines.extend(grid);
     } else {
+        // The heatmap encodes load as glyph and tint; name the steps.
+        let legend = core_rows > 1;
+        if legend {
+            lines.push(core_heatmap_legend());
+        }
         lines.extend(core_heatmap_rows(
             &system.per_cpu_usage,
             &system.cpu_topology.core_kinds,
@@ -297,12 +271,59 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             inner.width,
             busiest,
             system.cpu_topology.is_hybrid(),
-            core_rows + 1,
+            core_rows + usize::from(!legend),
         ));
     }
 
     lines.truncate(inner.height as usize);
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// `LOAD 1/5/15  POWER 118 W 58°C  IOW 0.4%`. A pair whose reading the host
+/// does not provide (no RAPL under WSL2, no iowait on Windows) is left out
+/// instead of printing a dash that the frame then cuts in half.
+fn load_line(
+    system: &SystemStats,
+    power: &str,
+    temperature: &str,
+    temperature_tint: Color,
+    io_wait: &str,
+) -> Line<'static> {
+    let mut spans = vec![
+        label_span(" LOAD "),
+        value_span(
+            &load_average_text(system),
+            if system.load_one.is_some() {
+                WHITE
+            } else {
+                MUTED
+            },
+        ),
+    ];
+    let has_power = system
+        .cpu_power_w
+        .is_some_and(|w| w.is_finite() && w >= 0.0);
+    let has_temp = system.cpu_temperature_c.is_some_and(f64::is_finite);
+    if has_power {
+        spans.push(label_span("  POWER "));
+        spans.push(value_span(power, WHITE));
+    }
+    if has_temp {
+        spans.push(label_span(if has_power { "  " } else { "  TEMP " }));
+        spans.push(value_span(temperature, temperature_tint));
+    }
+    if system.io_wait_pct.is_some_and(f64::is_finite) {
+        spans.push(label_span("  IOW "));
+        spans.push(value_span(
+            io_wait,
+            if system.io_wait_pct.unwrap_or(0.0) >= 10.0 {
+                YELLOW
+            } else {
+                MUTED
+            },
+        ));
+    }
+    Line::from(spans)
 }
 
 pub(super) fn system_panel_title(topology: &CpuTopology, width: u16) -> String {
@@ -500,8 +521,8 @@ pub(super) fn core_bar_grid_rows(
     let digits = usages.len().saturating_sub(1).to_string().len().max(2);
     let available = width.saturating_sub(1) as usize;
     for bar in [6usize, 4, 3] {
-        // " NN ━━━━━━ NNN" plus one separating space.
-        let cell = digits + 1 + bar + 4 + 1;
+        // " NN ━━━━━━ NNN%" plus one separating space.
+        let cell = digits + 1 + bar + 5 + 1;
         let cols = (available / cell).max(1);
         let rows = usages.len().div_ceil(cols);
         if rows > max_rows {
@@ -530,12 +551,13 @@ pub(super) fn core_bar_grid_rows(
                         spans.push(Span::styled(filled, Style::default().fg(color)));
                         spans.push(Span::styled(empty, Style::default().fg(BAR_EMPTY)));
                         spans.push(Span::styled(
-                            format!(" {:>3.0} ", clamp_percent(usage)),
+                            format!(" {:>3.0}", clamp_percent(usage)),
                             Style::default().fg(WHITE),
                         ));
+                        spans.push(Span::styled("% ", Style::default().fg(MUTED)));
                     } else {
                         spans.push(Span::styled(
-                            format!("{:<width$}", "off", width = bar + 5),
+                            format!("{:<width$}", "off", width = bar + 6),
                             Style::default().fg(MUTED),
                         ));
                     }
@@ -695,6 +717,28 @@ pub(super) fn compact_core_heatmap_rows(
     }
 
     lines
+}
+
+/// `CORES  ░≥2 ▒≥25 ▓≥50 █≥75 %` above the per-thread heatmap.
+pub(super) fn core_heatmap_legend() -> Line<'static> {
+    let mut spans = vec![label_span(" CORES ")];
+    for (glyph, threshold, sample) in [
+        ('░', "2", 10.0),
+        ('▒', "25", 30.0),
+        ('▓', "50", 60.0),
+        ('█', "75", 80.0),
+    ] {
+        spans.push(Span::styled(
+            format!(" {glyph}"),
+            Style::default().fg(core_usage_color(sample)),
+        ));
+        spans.push(Span::styled(
+            format!("≥{threshold}"),
+            Style::default().fg(super::DIM_TEXT),
+        ));
+    }
+    spans.push(Span::styled(" %", Style::default().fg(super::DIM_TEXT)));
+    Line::from(spans)
 }
 
 /// E-cores keep a softer tint of the system accent so P/E stay distinct.

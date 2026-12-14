@@ -154,8 +154,13 @@ pub(crate) fn collect_process_stats(
 
         #[cfg(windows)]
         let read_threads = |pid| thread_counts.get(&pid).copied();
+        // One `/proc/<pid>/status` read carries both the thread count and the
+        // private (anonymous + shmem) resident size.
         #[cfg(not(windows))]
-        let read_threads = read_process_thread_count;
+        let status =
+            RealSys.read_to_string(&PathBuf::from(format!("/proc/{}/status", identity.pid)));
+        #[cfg(not(windows))]
+        let read_threads = |_| status.as_deref().and_then(parse_status_threads);
         let (program, command, threads) =
             refresh_process_metadata(cache, identity, &program, &command, read_threads);
 
@@ -166,12 +171,17 @@ pub(crate) fn collect_process_stats(
             sample_process_gpus(&RealSys, now, identity, drm)
         };
 
+        #[cfg(not(windows))]
+        let memory_bytes = private_memory_bytes(process, status.as_deref());
+        #[cfg(windows)]
+        let memory_bytes = private_memory_bytes(process);
+
         stats.push(ProcessStats {
             pid: identity.pid,
             program,
             command,
             cpu_pct: process.cpu_usage() as f64,
-            memory_bytes: process.memory(),
+            memory_bytes,
             threads,
             start_time: identity.start_time,
             gpu,
@@ -182,13 +192,55 @@ pub(crate) fn collect_process_stats(
     stats
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(test)]
 pub(crate) fn read_process_thread_count(pid: u32) -> Option<usize> {
     let status = RealSys.read_to_string(&PathBuf::from(format!("/proc/{pid}/status")))?;
+    parse_status_threads(&status)
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn parse_status_threads(status: &str) -> Option<usize> {
     status.lines().find_map(|line| {
         let value = line.strip_prefix("Threads:")?;
         value.trim().parse().ok()
     })
+}
+
+/// Private resident memory from `/proc/<pid>/status`: `RssAnon + RssShmem`.
+///
+/// Plain RSS also counts file-backed pages, so a llama.cpp server that
+/// mmaps a 20 GiB GGUF read as 20+ GiB while the system reported a few GiB
+/// in use: those pages are reclaimable page cache, not process memory.
+#[cfg(any(not(windows), test))]
+pub(crate) fn parse_status_private_bytes(status: &str) -> Option<u64> {
+    let field = |name: &str| {
+        status.lines().find_map(|line| {
+            let value = line.strip_prefix(name)?.trim();
+            let kib = value.strip_suffix("kB").unwrap_or(value).trim();
+            kib.parse::<u64>().ok()
+        })
+    };
+    let anon = field("RssAnon:")?;
+    Some((anon + field("RssShmem:").unwrap_or(0)) * 1024)
+}
+
+/// The RAM column: memory the process itself holds, without mapped files.
+/// Linux reads `RssAnon + RssShmem` and falls back to RSS on kernels that do
+/// not report them; Windows takes the smaller of working set and private
+/// bytes, so neither a mapped model nor uncommitted reservations count.
+#[cfg(not(windows))]
+fn private_memory_bytes(process: &sysinfo::Process, status: Option<&str>) -> u64 {
+    status
+        .and_then(parse_status_private_bytes)
+        .unwrap_or_else(|| process.memory())
+}
+
+#[cfg(windows)]
+fn private_memory_bytes(process: &sysinfo::Process) -> u64 {
+    match process.virtual_memory() {
+        0 => process.memory(),
+        private => process.memory().min(private),
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -274,6 +326,28 @@ fn parse_cpu_frequency_mhz(text: &str) -> Option<f64> {
     }
 
     (count > 0).then_some(total / count as f64)
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::{parse_status_private_bytes, parse_status_threads};
+
+    const STATUS: &str = "Name:\tllama-server\nVmRSS:\t26214400 kB\nRssAnon:\t 3145728 kB\n\
+                          RssFile:\t23068672 kB\nRssShmem:\t    1024 kB\nThreads:\t43\n";
+
+    #[test]
+    fn private_memory_excludes_mapped_model_file() {
+        assert_eq!(
+            parse_status_private_bytes(STATUS),
+            Some((3_145_728 + 1_024) * 1024)
+        );
+        assert_eq!(parse_status_threads(STATUS), Some(43));
+    }
+
+    #[test]
+    fn missing_rss_anon_falls_back() {
+        assert_eq!(parse_status_private_bytes("VmRSS:\t100 kB\n"), None);
+    }
 }
 
 #[cfg(test)]
