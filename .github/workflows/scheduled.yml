@@ -56,7 +56,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       - name: Fuzz the Prometheus parser for 60 seconds
         run: cargo +nightly fuzz run parse_prometheus -- -max_total_time=60
