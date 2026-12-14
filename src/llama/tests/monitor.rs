@@ -1551,3 +1551,93 @@ fn finished_request_is_not_reported_as_a_one_second_decode_burst() {
         Some(90.0)
     );
 }
+
+#[test]
+fn a_request_finishing_during_a_metrics_outage_reports_no_decode_rate() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // Sample 0 and 1: /metrics answers and the generated-token counter
+    // moves. Sample 2: /metrics fails while /slots shows the request
+    // finished. The delta from sample 1 must not be reused to derive a
+    // decode rate for sample 2.
+    let metrics_calls = Arc::new(AtomicUsize::new(0));
+    let slots_calls = Arc::new(AtomicUsize::new(0));
+    let (metrics, slots) = (Arc::clone(&metrics_calls), Arc::clone(&slots_calls));
+    let backend = spawn_backend(move |path, _n| {
+        if path.contains("/metrics") {
+            let index = metrics.fetch_add(1, Ordering::SeqCst);
+            if index >= 2 {
+                (500, "text/plain", "down".to_string())
+            } else {
+                (
+                    200,
+                    "text/plain",
+                    format!(
+                        "llamacpp:prompt_tokens_total 100\nllamacpp:tokens_predicted_total {}\n",
+                        600 * index
+                    ),
+                )
+            }
+        } else if path.contains("/slots") {
+            let index = slots.fetch_add(1, Ordering::SeqCst);
+            let body = match index {
+                0 => "[{\"id\":0,\"id_task\":7,\"n_ctx\":4096,\"is_processing\":true,\"next_token\":{\"n_decoded\":100}}]",
+                1 => "[{\"id\":0,\"id_task\":7,\"n_ctx\":4096,\"is_processing\":true,\"next_token\":{\"n_decoded\":400}}]",
+                _ => "[{\"id\":0,\"n_ctx\":4096,\"is_processing\":false}]",
+            };
+            (200, "application/json", body.to_string())
+        } else {
+            (
+                200,
+                "application/json",
+                "{\"model_name\":\"m\",\"total_slots\":1}".to_string(),
+            )
+        }
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+
+    monitor.sample();
+    thread::sleep(Duration::from_millis(5));
+    let second = monitor.sample();
+    assert!(second.metrics_available);
+    thread::sleep(Duration::from_millis(5));
+
+    let outage = monitor.sample();
+    assert!(!outage.metrics_available);
+    assert!(outage.slots_available);
+    assert_eq!(
+        outage.generation_tps, None,
+        "no /metrics this sample: the finished request must not be reconciled \
+         against the previous sample's delta"
+    );
+}
+
+#[test]
+fn a_negative_context_watermark_stays_unknown() {
+    let backend = spawn_backend(|path, _n| {
+        if path.contains("/metrics") {
+            (
+                200,
+                "text/plain",
+                "llamacpp:prompt_tokens_total 1\nllamacpp:n_tokens_max -5\n".to_string(),
+            )
+        } else if path.contains("/slots") {
+            (
+                200,
+                "application/json",
+                "[{\"id\":0,\"n_ctx\":4096,\"is_processing\":false}]".to_string(),
+            )
+        } else {
+            (
+                200,
+                "application/json",
+                "{\"model_name\":\"m\",\"total_slots\":1}".to_string(),
+            )
+        }
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let stats = monitor.sample();
+    assert!(stats.metrics_available);
+    assert_eq!(stats.context_high_watermark, None, "never a saturated 0");
+}
