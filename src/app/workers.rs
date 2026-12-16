@@ -81,6 +81,10 @@ pub(super) fn spawn_fast_worker(
         // package zone); samples only re-read the dynamic counters.
         let mut cpu_sensors = CpuSensors::default();
         cpu_sensors.discover(&RealSys);
+        // Windows has no cpufreq or /proc/cpuinfo; the live clock comes from
+        // the PDH processor-performance counters instead.
+        #[cfg(windows)]
+        let mut windows_frequency = crate::windows_host::CpuFrequencyCounter::open();
 
         // S16: server→GPU mapping state. Static topology and NVML are cached
         // once; the mapping itself is recomputed on the process-refresh cadence.
@@ -178,6 +182,12 @@ pub(super) fn spawn_fast_worker(
                 .map(|at| at.elapsed() >= SLOW_SENSOR_REFRESH_INTERVAL)
                 .unwrap_or(true)
             {
+                // PDH may be unavailable at startup (early autostart, counter
+                // rebuild): retry on this slow cadence instead of giving up.
+                #[cfg(windows)]
+                if windows_frequency.is_none() {
+                    windows_frequency = crate::windows_host::CpuFrequencyCounter::open();
+                }
                 cpu_temperature_c = cpu_sensors.sample_temperature_c(&RealSys);
                 cpu_power_w = cpu_sensors.sample_power_w(&RealSys);
                 last_sensor_refresh = Some(Instant::now());
@@ -208,6 +218,19 @@ pub(super) fn spawn_fast_worker(
                         .map(|cpu| (cpu.name(), cpu.usage()))
                         .collect::<Vec<_>>();
                     let per_cpu_usage = per_cpu_usage_by_id(&per_cpu_pairs);
+                    #[cfg(windows)]
+                    let native_frequency = windows_frequency
+                        .as_mut()
+                        .and_then(|counter| counter.sample_mhz());
+                    #[cfg(not(windows))]
+                    let native_frequency = None;
+                    // S11: cpufreq first, /proc/cpuinfo as fallback (cheap,
+                    // so it stays on the fast system cadence).
+                    let cpu_frequency_mhz = native_frequency.or_else(|| {
+                        cpu_sensors
+                            .sample_frequency_mhz(&RealSys)
+                            .or_else(|| read_cpu_frequency_mhz(&RealSys))
+                    });
                     let topology = cpu_topology
                         .get_or_insert_with(|| {
                             #[cfg(windows)]
@@ -220,11 +243,7 @@ pub(super) fn spawn_fast_worker(
                         cpu_usage: system.global_cpu_usage() as f64,
                         per_cpu_usage,
                         cpu_topology: topology,
-                        // S11: cpufreq first, /proc/cpuinfo as fallback (cheap,
-                        // so it stays on the fast system cadence).
-                        cpu_frequency_mhz: cpu_sensors
-                            .sample_frequency_mhz(&RealSys)
-                            .or_else(|| read_cpu_frequency_mhz(&RealSys)),
+                        cpu_frequency_mhz,
                         // S12: reused from the slower sensor cadence.
                         cpu_temperature_c,
                         cpu_power_w,
