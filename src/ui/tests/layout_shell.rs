@@ -1388,11 +1388,49 @@ fn load_row_leaves_out_unknown_power_and_iowait() {
     assert!(rows.contains("LOAD 3.24 / 1.03 / 0.39"), "{rows}");
     assert!(!rows.contains("POWER"), "{rows}");
     assert!(!rows.contains("IOW"), "{rows}");
-    assert!(rows.contains("thread · load %"), "{rows}");
+    assert!(rows.contains("CORES"), "{rows}");
 
     system.cpu_power_w = Some(118.0);
     system.io_wait_pct = Some(0.4);
     let rows = render_system_rows(&system, 60, 14).join("\n");
     assert!(rows.contains("POWER 118.0 W"), "{rows}");
     assert!(rows.contains("IOW 0.4%"), "{rows}");
+}
+
+#[test]
+fn system_panel_shows_the_mockup_core_list_at_dashboard_width() {
+    // Mockup A: 24 threads as four columns of `NN ━━━━ NN`, six rows, in the
+    // SYSTEM panel a 120-column terminal allocates (48 wide, 14 high). It used
+    // to fall back to the dot heatmap there because each cell carried a `%`.
+    let system = SystemStats {
+        cpu_usage: 18.0,
+        per_cpu_usage: (0..24).map(|i| (i * 7 % 60) as f64).collect(),
+        cpu_topology: CpuTopology {
+            logical_cpus: 24,
+            physical_cores: Some(12),
+            online: vec![true; 24],
+            ..CpuTopology::default()
+        },
+        memory_total_bytes: 33_000_000_000,
+        memory_used_bytes: 900_000_000,
+        ..SystemStats::default()
+    };
+    for (width, height) in [(48, 14), (46, 14)] {
+        let rows = render_system_rows(&system, width, height);
+        let text = rows.join("\n");
+        assert!(text.contains("CORES"), "{text}");
+        assert!(
+            !rows.iter().skip(1).any(|row| row.contains('·')),
+            "no dot heatmap at {width}:\n{text}"
+        );
+        let first = rows
+            .iter()
+            .find(|row| row.starts_with("00 "))
+            .unwrap_or_else(|| panic!("core row 00 missing at {width}:\n{text}"));
+        for core in ["06 ", "12 ", "18 "] {
+            assert!(first.contains(core), "4 columns at {width}: {first:?}");
+        }
+        assert!(first.contains('━'), "{first:?}");
+        assert!(rows.iter().any(|row| row.starts_with("05 ")), "{text}");
+    }
 }

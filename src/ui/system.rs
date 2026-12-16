@@ -253,10 +253,7 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
         inner.width,
         core_rows,
     ) {
-        lines.push(Line::from(vec![
-            label_span(" CORES"),
-            Span::styled("  thread · load %", Style::default().fg(super::DIM_TEXT)),
-        ]));
+        lines.push(Line::from(vec![label_span(" CORES")]));
         lines.extend(grid);
     } else {
         // The heatmap encodes load as glyph and tint; name the steps.
@@ -506,9 +503,10 @@ pub(super) fn mini_core_bar_spans(percent: f64, width: usize, color: Color) -> V
     spans
 }
 
-/// Per-core list as in mockup A: `NN ━━━━━━ NN` cells, filled column by
-/// column. Returns `None` when the cores do not fit in `max_rows`; the caller
-/// then falls back to the denser heatmap.
+/// Per-core list as in mockup A: `NN ━━━━ NN` cells (thread, bar, load in
+/// percent without the sign), filled column by column. The widest bar that
+/// fits `max_rows` wins. Returns `None` when the cores do not fit even with
+/// the shortest bar; the caller then falls back to the denser heatmap.
 pub(super) fn core_bar_grid_rows(
     usages: &[f64],
     online: &[bool],
@@ -519,10 +517,11 @@ pub(super) fn core_bar_grid_rows(
         return None;
     }
     let digits = usages.len().saturating_sub(1).to_string().len().max(2);
-    let available = width.saturating_sub(1) as usize;
-    for bar in [6usize, 4, 3] {
-        // " NN ━━━━━━ NNN%" plus one separating space.
-        let cell = digits + 1 + bar + 5 + 1;
+    // One leading space; the last column needs no trailing separator.
+    let available = width.saturating_sub(1) as usize + 1;
+    for bar in [6usize, 5, 4, 3, 2] {
+        // "NN ━━━━ NNN" plus one separating space.
+        let cell = digits + 1 + bar + 4 + 1;
         let cols = (available / cell).max(1);
         let rows = usages.len().div_ceil(cols);
         if rows > max_rows {
@@ -536,6 +535,9 @@ pub(super) fn core_bar_grid_rows(
                     let Some(&usage) = usages.get(index) else {
                         break;
                     };
+                    if col > 0 {
+                        spans.push(Span::raw(" "));
+                    }
                     let is_online = online.get(index).copied().unwrap_or(true);
                     let color = if is_online {
                         physical_core_color(usage, SYS_ACCENT)
@@ -554,10 +556,9 @@ pub(super) fn core_bar_grid_rows(
                             format!(" {:>3.0}", clamp_percent(usage)),
                             Style::default().fg(WHITE),
                         ));
-                        spans.push(Span::styled("% ", Style::default().fg(MUTED)));
                     } else {
                         spans.push(Span::styled(
-                            format!("{:<width$}", "off", width = bar + 6),
+                            format!("{:>width$}", "off", width = bar + 4),
                             Style::default().fg(MUTED),
                         ));
                     }
