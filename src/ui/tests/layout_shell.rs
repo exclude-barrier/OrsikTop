@@ -702,11 +702,11 @@ fn small_hybrid_box_keeps_the_full_view_with_the_minibar() {
         "8P+8E inner height 16 must stay the full view"
     );
 
-    // Homogeneous boxes (panel 14 → inner 12) render the full view with
-    // the per-core list too.
+    // Homogeneous boxes (panel 12 → inner 10) render the full view with
+    // the core strip too.
     let homo = SystemStats::default();
-    assert_eq!(system_panel_height(&homo), 14);
-    assert!(system_full_view(35, 14 - 2));
+    assert_eq!(system_panel_height(&homo), 12);
+    assert!(system_full_view(35, 12 - 2));
 
     // Below the full-view floors the compact fallback wins: the minibar
     // needs the 35-column floor, and 8 rows cannot hold the fixed rows
@@ -1398,16 +1398,20 @@ fn load_row_leaves_out_unknown_power_and_iowait() {
 }
 
 #[test]
-fn system_panel_shows_the_mockup_core_list_at_dashboard_width() {
-    // Mockup A: 24 threads as four columns of `NN ━━━━ NN`, six rows, in the
-    // SYSTEM panel a 120-column terminal allocates (48 wide, 14 high). It used
-    // to fall back to the dot heatmap there because each cell carried a `%`.
+fn system_panel_shows_cores_as_one_strip_and_names_the_busiest_threads() {
+    // Variant 1: the 24 threads of a box without P/E information are one
+    // thin strip with their range, plus a line naming the busiest threads,
+    // instead of a 24-entry grid (SYSTEM panel 48 wide, 12 high).
+    let mut usages = vec![0.0; 24];
+    usages[1] = 2.0;
+    usages[2] = 41.0;
+    usages[7] = 12.0;
     let system = SystemStats {
-        cpu_usage: 18.0,
-        per_cpu_usage: (0..24).map(|i| (i * 7 % 60) as f64).collect(),
+        cpu_usage: 3.0,
+        per_cpu_usage: usages,
         cpu_topology: CpuTopology {
             logical_cpus: 24,
-            physical_cores: Some(12),
+            physical_cores: Some(16),
             online: vec![true; 24],
             ..CpuTopology::default()
         },
@@ -1415,22 +1419,64 @@ fn system_panel_shows_the_mockup_core_list_at_dashboard_width() {
         memory_used_bytes: 900_000_000,
         ..SystemStats::default()
     };
-    for (width, height) in [(48, 14), (46, 14)] {
-        let rows = render_system_rows(&system, width, height);
-        let text = rows.join("\n");
-        assert!(text.contains("CORES"), "{text}");
-        assert!(
-            !rows.iter().skip(1).any(|row| row.contains('·')),
-            "no dot heatmap at {width}:\n{text}"
-        );
-        let first = rows
-            .iter()
-            .find(|row| row.starts_with("00 "))
-            .unwrap_or_else(|| panic!("core row 00 missing at {width}:\n{text}"));
-        for core in ["06 ", "12 ", "18 "] {
-            assert!(first.contains(core), "4 columns at {width}: {first:?}");
-        }
-        assert!(first.contains('━'), "{first:?}");
-        assert!(rows.iter().any(|row| row.starts_with("05 ")), "{text}");
-    }
+    let rows = render_system_rows(&system, 48, 12);
+    let text = rows.join("\n");
+    let strip = rows
+        .iter()
+        .find(|row| row.starts_with("CORES"))
+        .unwrap_or_else(|| panic!("CORES strip missing:\n{text}"));
+    assert_eq!(strip.matches('█').count(), 24, "{text}");
+    assert!(strip.ends_with("00–23"), "{strip:?}");
+    let busiest = rows
+        .iter()
+        .find(|row| row.starts_with("busiest"))
+        .unwrap_or_else(|| panic!("busiest line missing:\n{text}"));
+    assert_eq!(busiest, "busiest  02 41%  07 12%  01 2%", "{text}");
+    // No leftover per-core grid.
+    assert!(!rows.iter().any(|row| row.starts_with("00 ")), "{text}");
+}
+
+#[test]
+fn core_strips_split_performance_and_efficiency_threads() {
+    let mut kinds = vec![CpuCoreKind::Performance; 16];
+    kinds.extend(vec![CpuCoreKind::Efficiency; 8]);
+    let mut online = vec![true; 24];
+    online[20] = false;
+    let rows = core_strip_rows(&[5.0; 24], &kinds, &online, 46).expect("fits");
+    let text: Vec<String> = rows
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert!(text[0].starts_with(" CORES  P "), "{text:?}");
+    assert!(text[0].ends_with(" 00–15"), "{text:?}");
+    assert!(text[1].trim_start().starts_with("E "), "{text:?}");
+    assert!(text[1].ends_with(" 16–23"), "{text:?}");
+    // An offline thread is a hole, not an idle core.
+    assert_eq!(text[1].matches('—').count(), 1, "{text:?}");
+    assert!(text[2].trim_start().starts_with("busiest"), "{text:?}");
+    // Too narrow for even a short strip: the caller falls back.
+    assert!(core_strip_rows(&[5.0; 24], &kinds, &online, 12).is_none());
+}
+
+#[test]
+fn many_threads_wrap_the_strip_instead_of_leaving_the_panel() {
+    let rows = core_strip_rows(&[1.0; 64], &[], &[], 46).expect("fits");
+    let text: Vec<String> = rows
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert!(text.iter().all(|row| row.chars().count() <= 46), "{text:?}");
+    let cells: usize = text.iter().map(|row| row.matches('█').count()).sum();
+    assert_eq!(cells, 64, "{text:?}");
+    assert!(text.last().unwrap().contains("busiest"), "{text:?}");
 }

@@ -80,7 +80,7 @@ use state_process::{
 use state_settings::SettingsField;
 #[cfg(test)]
 use system::{
-    core_heatmap_rows, core_usage_color, core_usage_glyph, physical_core_average,
+    core_heatmap_rows, core_strip_rows, core_usage_color, core_usage_glyph, physical_core_average,
     physical_core_color, system_full_view,
 };
 use system::{draw_system, load_average_text, system_panel_height};

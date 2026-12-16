@@ -276,7 +276,7 @@ fn table_is_dropped_before_the_layout_when_the_terminal_is_short() {
     let mut state = UiState::default();
     state.push_fleet(&gpus);
     // Tall enough for the dashboard, too short for the table on top.
-    let rows = render(200, 34, &gpus[0], &GpuMapping::None, &mut state);
+    let rows = render(200, 32, &gpus[0], &GpuMapping::None, &mut state);
     assert!(!rows.iter().any(|row| row.contains("detected")));
     assert!(rows.iter().any(|row| row.contains("GPU0 · NVIDIA")));
 }
