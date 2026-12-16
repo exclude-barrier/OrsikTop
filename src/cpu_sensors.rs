@@ -35,6 +35,7 @@ const RAPL_SAMPLE_US: u64 = 50_000;
 /// else (WMI `CurrentClockSpeed`, `CallNtPowerInformation`), which is what Task
 /// Manager's "Speed" corrects the same way. `None` when either input is not a
 /// positive measurement.
+#[cfg(any(windows, test))]
 pub fn effective_frequency_mhz(performance_pct: f64, base_mhz: f64) -> Option<f64> {
     let valid = |value: f64| value.is_finite() && value > 0.0;
     (valid(performance_pct) && valid(base_mhz)).then(|| base_mhz * performance_pct / 100.0)
