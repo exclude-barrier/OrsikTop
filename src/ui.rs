@@ -65,12 +65,13 @@ use llm::{
     valid_cache_counter,
 };
 use processes::{
-    draw_processes, grouped_process_rows_filtered, process_row_target, take_pinned_group_rows,
+    draw_processes, grouped_process_rows_filtered, process_group_key, process_row_target,
+    take_pinned_group_rows,
 };
 #[cfg(test)]
 use processes::{
-    grouped_process_rows, process_group_line_wide, process_header_wide, process_matches_search,
-    sorted_processes_with_pin,
+    grouped_process_rows, is_os_service, process_group_line_wide, process_header_wide,
+    process_matches_search, sorted_processes_with_pin, OS_SERVICES_GROUP,
 };
 use state_llm::{LlmHistory, TimedSample};
 use state_process::{

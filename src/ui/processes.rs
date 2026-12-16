@@ -62,7 +62,7 @@ pub(super) fn grouped_process_rows_filtered<'a>(
     let mut by_program = HashMap::<&str, Vec<&ProcessStats>>::new();
     for process in unpinned {
         by_program
-            .entry(process.program.as_str())
+            .entry(process_group_key(process, search_query))
             .or_default()
             .push(process);
     }
@@ -148,6 +148,102 @@ pub(super) fn grouped_process_rows_filtered<'a>(
     (pinned, rows)
 }
 
+/// Name of the folded group that collects operating-system daemons.
+pub(super) const OS_SERVICES_GROUP: &str = "system services";
+
+/// The group a process is listed under: its program name, or the shared
+/// system-services group for an OS daemon. A search lists every match under
+/// its own name, so nothing it found hides in a folded group.
+pub(super) fn process_group_key<'a>(
+    process: &'a ProcessStats,
+    search_query: Option<&str>,
+) -> &'a str {
+    let searching = search_query.is_some_and(|query| !query.trim().is_empty());
+    if !searching && is_os_service(&process.program) {
+        OS_SERVICES_GROUP
+    } else {
+        process.program.as_str()
+    }
+}
+
+/// Init, session and logging daemons of Linux (and WSL) and the core
+/// services of Windows: processes a user rarely looks for, which otherwise
+/// fill the list around the programs that matter. Names are matched as the
+/// kernel reports them (Linux truncates to 15 characters), Windows names
+/// case-insensitively and with or without `.exe`.
+pub(super) fn is_os_service(program: &str) -> bool {
+    const LINUX_PREFIXES: &[&str] = &["init", "systemd", "Relay(", "(sd-pam)"];
+    const LINUX: &[&str] = &[
+        "agetty",
+        "login",
+        "cron",
+        "crond",
+        "atd",
+        "dbus-daemon",
+        "dbus-broker",
+        "dbus-broker-lau",
+        "polkitd",
+        "rsyslogd",
+        "SessionLeader",
+        "snapd",
+        "udisksd",
+        "upowerd",
+        "unattended-upgr",
+        "packagekitd",
+        "ModemManager",
+        "NetworkManager",
+        "wpa_supplicant",
+        "avahi-daemon",
+        "accounts-daemon",
+        "irqbalance",
+        "chronyd",
+        "kthreadd",
+        "plan9",
+    ];
+    const WINDOWS: &[&str] = &[
+        "system",
+        "registry",
+        "system idle process",
+        "secure system",
+        "memory compression",
+        "smss",
+        "csrss",
+        "wininit",
+        "winlogon",
+        "services",
+        "lsass",
+        "lsaiso",
+        "svchost",
+        "fontdrvhost",
+        "dwm",
+        "spoolsv",
+        "sihost",
+        "ctfmon",
+        "taskhostw",
+        "runtimebroker",
+        "dllhost",
+        "conhost",
+        "wmiprvse",
+        "searchindexer",
+        "audiodg",
+        "wudfhost",
+        "msmpeng",
+        "nissrv",
+        "securityhealthservice",
+        "lsm",
+    ];
+    if LINUX_PREFIXES
+        .iter()
+        .any(|prefix| program.starts_with(prefix))
+        || LINUX.contains(&program)
+    {
+        return true;
+    }
+    let lower = program.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    WINDOWS.contains(&stem)
+}
+
 pub(super) fn take_pinned_group_rows<'a>(
     rows: &mut Vec<ProcessDisplayRow<'a>>,
     pinned_group: Option<&str>,
@@ -168,10 +264,8 @@ pub(super) fn take_pinned_group_rows<'a>(
     while index < rows.len() {
         let is_child = matches!(
             rows.get(index),
-            Some(ProcessDisplayRow::Process {
-                process,
-                child: true,
-            }) if process.program == group_name
+            // Children directly follow their expanded group row.
+            Some(ProcessDisplayRow::Process { child: true, .. })
         );
         if !is_child {
             break;

@@ -182,7 +182,9 @@ impl UiState {
                     .iter()
                     .find(|process| process.identity() == identity)
                 {
-                    let group = ProcessRowTarget::Group(process.program.clone());
+                    let group = ProcessRowTarget::Group(
+                        process_group_key(process, self.process_search_query()).to_string(),
+                    );
                     if targets.contains(&group) {
                         self.select_process_target(&group);
                         return;
@@ -190,7 +192,9 @@ impl UiState {
                 }
             }
             ProcessRowTarget::Group(program) => {
-                if let Some(process) = processes.iter().find(|process| process.program == program) {
+                if let Some(process) = processes.iter().find(|process| {
+                    process_group_key(process, self.process_search_query()) == program
+                }) {
                     let process_target = ProcessRowTarget::Process(process.identity());
                     if targets.contains(&process_target) {
                         self.select_process_target(&process_target);
@@ -253,9 +257,11 @@ impl UiState {
         }) {
             self.process_pinned_pid = None;
         }
+        // Group keys stay valid under either grouping (folded or searched),
+        // so a selection survives opening or closing the search.
         let programs = processes
             .iter()
-            .map(|process| process.program.as_str())
+            .flat_map(|process| [process.program.as_str(), process_group_key(process, None)])
             .collect::<HashSet<_>>();
         if self
             .process_selected_group

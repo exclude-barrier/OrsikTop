@@ -645,3 +645,124 @@ fn process_table_shows_nvml_vram_next_to_ram_when_it_fits() {
         }
     }
 }
+
+fn named(pid: u32, program: &str, cpu_pct: f64) -> ProcessStats {
+    ProcessStats {
+        pid,
+        program: program.to_string(),
+        cpu_pct,
+        ..ProcessStats::default()
+    }
+}
+
+#[test]
+fn os_services_fold_into_one_collapsed_group() {
+    // The WSL list from the screenshot: daemons around one real program.
+    let processes = vec![
+        named(17119, "orsiktop", 29.4),
+        named(287, "Relay(288)", 4.9),
+        named(7, "init", 0.0),
+        named(2, "init-systemd(Ub", 0.0),
+        named(1, "systemd", 0.0),
+        named(40, "systemd-journal", 0.0),
+        named(161, "cron", 0.0),
+        named(162, "dbus-daemon", 0.0),
+        named(334, "(sd-pam)", 0.0),
+        named(500, "bash", 0.0),
+    ];
+    let (_, rows) =
+        grouped_process_rows(&processes, ProcessSortKey::Cpu, true, None, &HashSet::new());
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(matches!(
+        rows[0],
+        ProcessDisplayRow::Process { process, .. } if process.pid == 17119
+    ));
+    match &rows[1] {
+        ProcessDisplayRow::Group {
+            program,
+            count,
+            cpu_pct,
+            expanded,
+            ..
+        } => {
+            assert_eq!(*program, OS_SERVICES_GROUP);
+            assert_eq!(*count, 8);
+            assert!((cpu_pct - 4.9).abs() < 1e-9);
+            assert!(!expanded);
+        }
+        other => panic!("expected the service group, got {other:?}"),
+    }
+    // A user shell is not a service.
+    assert!(matches!(
+        rows[2],
+        ProcessDisplayRow::Process { process, .. } if process.program == "bash"
+    ));
+}
+
+#[test]
+fn expanding_the_service_group_lists_its_members() {
+    let processes = vec![
+        named(1, "systemd", 1.0),
+        named(161, "cron", 0.5),
+        named(17119, "orsiktop", 9.0),
+    ];
+    let expanded = HashSet::from([OS_SERVICES_GROUP.to_string()]);
+    let (_, rows) = grouped_process_rows(&processes, ProcessSortKey::Cpu, true, None, &expanded);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(matches!(
+        rows[1],
+        ProcessDisplayRow::Group {
+            expanded: true,
+            count: 2,
+            ..
+        }
+    ));
+    for row in &rows[2..] {
+        assert!(matches!(
+            row,
+            ProcessDisplayRow::Process { child: true, .. }
+        ));
+    }
+}
+
+#[test]
+fn windows_service_names_match_regardless_of_case_and_exe() {
+    for name in [
+        "svchost.exe",
+        "CSRSS.EXE",
+        "System",
+        "dwm",
+        "lsass.exe",
+        "WmiPrvSE.exe",
+    ] {
+        assert!(is_os_service(name), "{name}");
+    }
+    for name in [
+        "llama-server.exe",
+        "orsiktop",
+        "bash",
+        "pwsh.exe",
+        "python",
+        "systemsettings",
+    ] {
+        assert!(!is_os_service(name), "{name}");
+    }
+}
+
+#[test]
+fn keyboard_selection_survives_on_the_service_group() {
+    let mut state = UiState::default();
+    let processes = vec![
+        named(1, "systemd", 1.0),
+        named(161, "cron", 0.5),
+        named(17119, "orsiktop", 9.0),
+    ];
+    // Selecting a folded member falls back to its group row.
+    state.process_selected_pid = Some(processes[1].identity());
+    state.clamp_process_selection(&processes);
+    assert_eq!(state.process_selected_pid, None);
+    assert_eq!(
+        state.process_selected_group.as_deref(),
+        Some(OS_SERVICES_GROUP)
+    );
+}
