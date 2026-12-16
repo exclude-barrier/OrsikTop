@@ -256,7 +256,15 @@ fn provider_section(
 fn cpu_sensors_section(out: &mut String, sys: &impl crate::system::Sys) {
     let mut sensors = CpuSensors::default();
     sensors.discover(sys);
-    let freq = sensors.sample_frequency_mhz(sys);
+    #[cfg(windows)]
+    let native_freq = crate::windows_host::CpuFrequencyCounter::open().and_then(|mut counter| {
+        // The performance counter is a rate: it needs a short window.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        counter.sample_mhz()
+    });
+    #[cfg(not(windows))]
+    let native_freq = None;
+    let freq = native_freq.or_else(|| sensors.sample_frequency_mhz(sys));
     let temp = sensors.sample_temperature_c(sys);
     let power = sensors.sample_power_w(sys);
     out.push_str("CPU sensors\n");

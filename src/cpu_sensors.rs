@@ -29,6 +29,17 @@ use crate::system::Sys;
 /// clamp below.
 const RAPL_SAMPLE_US: u64 = 50_000;
 
+/// Effective CPU clock from Windows' `% Processor Performance` (current
+/// performance relative to the base clock; above 100 % under turbo) and the
+/// base `Processor Frequency`. Windows reports only the base clock everywhere
+/// else (WMI `CurrentClockSpeed`, `CallNtPowerInformation`), which is what Task
+/// Manager's "Speed" corrects the same way. `None` when either input is not a
+/// positive measurement.
+pub fn effective_frequency_mhz(performance_pct: f64, base_mhz: f64) -> Option<f64> {
+    let valid = |value: f64| value.is_finite() && value > 0.0;
+    (valid(performance_pct) && valid(base_mhz)).then(|| base_mhz * performance_pct / 100.0)
+}
+
 /// One cpufreq policy discovered at init.
 #[derive(Clone, Debug)]
 struct FreqPolicy {
@@ -351,6 +362,21 @@ fn read_u64_file<S: Sys>(sys: &S, path: &Path) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::system::FixtureSys;
+
+    #[test]
+    fn effective_frequency_scales_base_by_processor_performance() {
+        // i9-12900K: base 3200 MHz, turbo shows as >100 % performance.
+        assert_eq!(effective_frequency_mhz(150.0, 3200.0), Some(4800.0));
+        assert_eq!(effective_frequency_mhz(90.0, 3200.0), Some(2880.0));
+    }
+
+    #[test]
+    fn effective_frequency_rejects_unmeasured_inputs() {
+        assert_eq!(effective_frequency_mhz(0.0, 3200.0), None);
+        assert_eq!(effective_frequency_mhz(100.0, 0.0), None);
+        assert_eq!(effective_frequency_mhz(f64::NAN, 3200.0), None);
+        assert_eq!(effective_frequency_mhz(-5.0, 3200.0), None);
+    }
 
     fn cpufreq_fixture() -> FixtureSys {
         let mut fixture = FixtureSys::default();

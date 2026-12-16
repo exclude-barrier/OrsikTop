@@ -4,12 +4,17 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
+    PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE,
+    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -127,6 +132,79 @@ pub(crate) fn process_start_time(pid: u32) -> Option<u64> {
         .then_some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
+/// `PDH_FMT_NOCAP100`: `% Processor Performance` exceeds 100 under turbo.
+const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
+
+/// Live CPU clock via the PDH `Processor Information(_Total)` counters.
+///
+/// English counter paths are used so localized Windows (e.g. German) resolves
+/// them too. `% Processor Performance` is a rate counter: the first sample
+/// after [`open`](Self::open) has no baseline and yields `None`.
+pub(crate) struct CpuFrequencyCounter {
+    query: PDH_HQUERY,
+    performance: PDH_HCOUNTER,
+    base_frequency: PDH_HCOUNTER,
+}
+
+// SAFETY: PDH query and counter handles are plain handles owned exclusively by
+// this value; PDH calls on one query from one thread at a time are allowed.
+unsafe impl Send for CpuFrequencyCounter {}
+
+impl CpuFrequencyCounter {
+    pub(crate) fn open() -> Option<Self> {
+        let mut query: PDH_HQUERY = null_mut();
+        if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        // Owned from here on, so every early return closes the query.
+        let mut counter = Self {
+            query,
+            performance: null_mut(),
+            base_frequency: null_mut(),
+        };
+        counter.performance =
+            counter.add(r"\Processor Information(_Total)\% Processor Performance")?;
+        counter.base_frequency =
+            counter.add(r"\Processor Information(_Total)\Processor Frequency")?;
+        // Baseline for the rate counter; its value is read on the next sample.
+        (unsafe { PdhCollectQueryData(counter.query) } == 0).then_some(counter)
+    }
+
+    fn add(&self, path: &str) -> Option<PDH_HCOUNTER> {
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut handle: PDH_HCOUNTER = null_mut();
+        (unsafe { PdhAddEnglishCounterW(self.query, wide.as_ptr(), 0, &mut handle) } == 0)
+            .then_some(handle)
+    }
+
+    /// Effective clock in MHz since the previous sample, `None` when PDH has
+    /// no valid value (first sample, counter unavailable).
+    pub(crate) fn sample_mhz(&mut self) -> Option<f64> {
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        let performance = read_double(self.performance, PDH_FMT_NOCAP100)?;
+        let base = read_double(self.base_frequency, 0)?;
+        crate::cpu_sensors::effective_frequency_mhz(performance, base)
+    }
+}
+
+impl Drop for CpuFrequencyCounter {
+    fn drop(&mut self) {
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+fn read_double(counter: PDH_HCOUNTER, flags: u32) -> Option<f64> {
+    let mut value = PDH_FMT_COUNTERVALUE::default();
+    let status = unsafe {
+        PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE | flags, null_mut(), &mut value)
+    };
+    let valid = matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA);
+    // Every bit pattern is a valid f64, so reading the union is always sound.
+    (status == 0 && valid).then_some(unsafe { value.Anonymous.doubleValue })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +222,13 @@ mod tests {
         );
         let created = process_start_time(pid).unwrap();
         assert_eq!(process_start_time(pid), Some(created));
+    }
+
+    #[test]
+    fn frequency_counter_reports_a_live_clock() {
+        let mut counter = CpuFrequencyCounter::open().expect("PDH processor counters");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let mhz = counter.sample_mhz().expect("second collect yields a rate");
+        assert!((100.0..20_000.0).contains(&mhz), "implausible {mhz} MHz");
     }
 }
