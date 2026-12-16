@@ -876,7 +876,7 @@ fn history_panel_includes_llm_decode_and_prefill_rates() {
         at: now,
         value: 3.0,
     });
-    let area = Rect::new(0, 0, 90, 12);
+    let area = Rect::new(0, 0, 90, 13);
     let backend = ratatui::backend::TestBackend::new(area.width, area.height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
@@ -890,9 +890,9 @@ fn history_panel_includes_llm_decode_and_prefill_rates() {
         .map(ratatui::buffer::Cell::symbol)
         .collect();
     assert!(text.contains("DECODE"), "{text}");
-    assert!(text.contains("12.0 tok/s"), "{text}");
+    assert!(text.contains("12.0") && text.contains("tok/s"), "{text}");
     assert!(text.contains("PREFILL"), "{text}");
-    assert!(text.contains("3.0 tok/s"), "{text}");
+    assert!(text.contains("3.0"), "{text}");
 }
 
 #[test]

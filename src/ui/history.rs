@@ -16,7 +16,7 @@ use super::widgets::panel_block;
 use super::widgets::{clamp_percent, compact_rate, fit_cell};
 use super::{
     LlmHistory, TimedSample, UiState, BG_BLACK, GPU_ACCENT, HISTORY_MAX_SAMPLES, HISTORY_WINDOW,
-    INNER, LLM_ACCENT, MUTED, PROC_ACCENT, SYS_ACCENT,
+    INNER, LLM_ACCENT, MUTED, PROC_ACCENT, SYS_ACCENT, WHITE,
 };
 use crate::domain::LlmStats;
 
@@ -223,6 +223,42 @@ pub(super) fn draw_history(
         .into_iter()
         .filter(|lane| include_llm_rates || !lane.rate)
         .collect();
+
+    // The NOW/AVG/MAX columns need room beside a readable graph; a narrow
+    // pane keeps NOW only.
+    let columns = if inner.width >= STATS_FULL_WIDTH + MIN_GRAPH_WIDTH {
+        StatColumns::Full
+    } else {
+        StatColumns::NowOnly
+    };
+    let stats_width = columns.width();
+    // A header row (`NOW AVG MAX`) on top and a time axis at the bottom,
+    // when the pane is tall enough to keep at least two lanes beside them.
+    // The header names the value columns and always comes first; the axis
+    // only takes a row once every lane fits at two rows above it.
+    let mut inner = inner;
+    if inner.height >= 6 {
+        frame.render_widget(
+            Paragraph::new(stats_header_line(columns)),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        inner = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    }
+    if inner.height as usize > 2 * lanes.len() {
+        let graph_width = inner.width.saturating_sub(stats_width + 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" ".repeat(stats_width as usize)),
+                Span::styled(
+                    time_axis_text(graph_width as usize),
+                    Style::default().fg(super::DIM_TEXT),
+                ),
+            ])),
+            Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+        );
+        inner = Rect::new(inner.x, inner.y, inner.width, inner.height - 1);
+    }
+
     let count = (inner.height as usize / 2).clamp(1, lanes.len());
     // Priorities are re-ranked among the lanes that are shown.
     let mut order: Vec<usize> = lanes.iter().map(|lane| lane.priority).collect();
@@ -241,9 +277,103 @@ pub(super) fn draw_history(
     for (index, lane) in visible.iter().enumerate() {
         let height = (lane_height + usize::from(index < remainder)) as u16;
         let rect = Rect::new(inner.x, y, inner.width, height);
-        draw_history_lane(frame, rect, lane);
+        draw_history_lane(frame, rect, lane, columns);
         y += height;
     }
+}
+
+/// Which value columns a history lane shows left of its graph.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum StatColumns {
+    Full,
+    NowOnly,
+}
+
+const LANE_TITLE_WIDTH: u16 = 9;
+const STAT_WIDTH: u16 = 7;
+const STATS_FULL_WIDTH: u16 = LANE_TITLE_WIDTH + 3 * STAT_WIDTH + 2;
+const MIN_GRAPH_WIDTH: u16 = 20;
+
+impl StatColumns {
+    fn count(self) -> u16 {
+        match self {
+            Self::Full => 3,
+            Self::NowOnly => 1,
+        }
+    }
+
+    /// Title plus value columns plus a two-cell gap before the graph.
+    fn width(self) -> u16 {
+        LANE_TITLE_WIDTH + self.count() * STAT_WIDTH + 2
+    }
+}
+
+fn stats_header_line(columns: StatColumns) -> Line<'static> {
+    let mut text = " ".repeat(LANE_TITLE_WIDTH as usize);
+    for name in ["NOW", "AVG", "MAX"].iter().take(columns.count() as usize) {
+        text.push_str(&format!("{name:>width$}", width = STAT_WIDTH as usize));
+    }
+    Line::from(Span::styled(text, Style::default().fg(MUTED)))
+}
+
+/// `−60 s      −45      −30      −15      now` spread over the graph width;
+/// inner ticks are left out where they would collide.
+pub(super) fn time_axis_text(width: usize) -> String {
+    let mut cells = vec![' '; width];
+    let mut place = |start: usize, label: &str| {
+        let len = label.chars().count();
+        if start + len > width
+            || cells[start.saturating_sub(1)..(start + len + 1).min(width)]
+                .iter()
+                .any(|cell| *cell != ' ')
+        {
+            return;
+        }
+        for (offset, ch) in label.chars().enumerate() {
+            cells[start + offset] = ch;
+        }
+    };
+    place(0, "−60 s");
+    place(width.saturating_sub(3), "now");
+    for (quarter, label) in [(1, "−45"), (2, "−30"), (3, "−15")] {
+        let centre = width * quarter / 4;
+        place(centre.saturating_sub(1), label);
+    }
+    cells.into_iter().collect()
+}
+
+/// Average and maximum of a lane over the visible window. Rate lanes average
+/// only their active samples (above 0.05 tok/s) so idle gaps between
+/// requests do not drag the figure toward zero; a window that was idle
+/// throughout is a measured `0`. No finite sample in the window is unknown.
+pub(super) fn history_stats(history: &VecDeque<TimedSample>, rate: bool) -> Option<(f64, f64)> {
+    let now = Instant::now();
+    let values: Vec<f64> = history
+        .iter()
+        .filter(|sample| {
+            now.saturating_duration_since(sample.at) <= HISTORY_WINDOW && sample.value.is_finite()
+        })
+        .map(|sample| sample.value)
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    let max = values.iter().copied().fold(f64::MIN, f64::max);
+    let averaged: Vec<f64> = if rate {
+        values
+            .iter()
+            .copied()
+            .filter(|value| *value > 0.05)
+            .collect()
+    } else {
+        values
+    };
+    let avg = if averaged.is_empty() {
+        0.0
+    } else {
+        averaged.iter().sum::<f64>() / averaged.len() as f64
+    };
+    Some((avg, max))
 }
 
 struct HistoryLane<'a> {
@@ -301,8 +431,6 @@ impl<'a> HistoryLane<'a> {
     }
 }
 
-const LANE_LABEL_WIDTH: u16 = 12;
-
 /// Draws one history lane on its own (used by tests to check the headers).
 #[cfg(test)]
 pub(super) fn draw_single_history_lane(
@@ -323,46 +451,70 @@ pub(super) fn draw_single_history_lane(
         zoom: false,
         priority: 0,
     };
-    draw_history_lane(frame, area, &lane);
+    let columns = if area.width >= STATS_FULL_WIDTH + MIN_GRAPH_WIDTH {
+        StatColumns::Full
+    } else {
+        StatColumns::NowOnly
+    };
+    draw_history_lane(frame, area, &lane, columns);
 }
 
-fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
-    if area.height == 0 || area.width <= LANE_LABEL_WIDTH + 4 {
+fn lane_value_text(value: Option<f64>, rate: bool) -> String {
+    match (value, rate) {
+        (None, _) => "—".to_string(),
+        (Some(value), true) => compact_rate(value),
+        (Some(value), false) => format!("{value:.0}%"),
+    }
+}
+
+fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>, columns: StatColumns) {
+    let stats_width = columns.width();
+    if area.height == 0 || area.width <= stats_width + 4 {
         return;
     }
+    // Row 1, as in the LLM panel's table: title, then NOW / AVG / MAX.
     let latest = latest_history_value(lane.history, lane.observed_at);
-    let value = match (latest, lane.rate) {
-        (None, _) => "—".to_string(),
-        (Some(value), true) => format!("{} tok/s", compact_rate(value)),
-        (Some(value), false) => format!("{value:.0}%"),
-    };
-    // A zoomed lane names its y range beside the value: `13% 0–20`.
-    let range = lane.zoom.then(|| zoom_range(lane.history)).flatten();
-    let mut label = vec![Line::from(Span::styled(
-        format!(" {}", lane.title),
-        Style::default().fg(MUTED),
-    ))];
-    let mut value_line = vec![Span::styled(
-        format!(" {value}"),
-        Style::default().fg(lane.color).add_modifier(Modifier::BOLD),
-    )];
-    if let Some((low, high)) = range {
-        let text = format!(" {low:.0}–{high:.0}");
-        if value.chars().count() + 1 + text.chars().count() <= LANE_LABEL_WIDTH as usize {
-            value_line.push(Span::styled(text, Style::default().fg(super::DIM_TEXT)));
+    let stats = history_stats(lane.history, lane.rate);
+    let cell = |text: String| format!("{text:>width$}", width = STAT_WIDTH as usize);
+    let mut value_line = vec![
+        Span::styled(
+            format!(
+                " {:<width$}",
+                lane.title,
+                width = LANE_TITLE_WIDTH as usize - 1
+            ),
+            Style::default().fg(MUTED),
+        ),
+        Span::styled(
+            cell(lane_value_text(latest, lane.rate)),
+            Style::default().fg(lane.color).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if columns == StatColumns::Full {
+        for value in [stats.map(|(avg, _)| avg), stats.map(|(_, max)| max)] {
+            value_line.push(Span::styled(
+                cell(lane_value_text(value, lane.rate)),
+                Style::default().fg(WHITE),
+            ));
         }
     }
-    label.push(Line::from(value_line));
-    // Rate lanes also name the measured 60 s peak the graph is scaled to.
-    if lane.rate && latest.is_some() && area.height >= 4 {
+    // Row 2 names the unit of a rate lane, or the y range of a zoomed one.
+    let range = lane.zoom.then(|| zoom_range(lane.history)).flatten();
+    let note = if lane.rate {
+        Some(" tok/s".to_string())
+    } else {
+        range.map(|(low, high)| format!(" {low:.0}–{high:.0}%"))
+    };
+    let mut label = vec![Line::from(value_line)];
+    if let Some(note) = note {
         label.push(Line::from(Span::styled(
-            format!(" max {}", compact_rate(history_max(lane.history))),
-            Style::default().fg(MUTED),
+            note,
+            Style::default().fg(super::DIM_TEXT),
         )));
     }
     frame.render_widget(
         Paragraph::new(label),
-        Rect::new(area.x, area.y, LANE_LABEL_WIDTH, area.height.min(3)),
+        Rect::new(area.x, area.y, stats_width, area.height.min(2)),
     );
 
     // Leave one spacer row between lanes when there is room for it.
@@ -372,14 +524,11 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>) {
         area.height
     };
     let graph = Rect::new(
-        area.x + LANE_LABEL_WIDTH,
+        area.x + stats_width,
         area.y,
-        area.width - LANE_LABEL_WIDTH - 1,
+        area.width - stats_width - 1,
         graph_height,
     );
-    if lane.rate && !llm_rate_history_has_activity(lane.history) {
-        return;
-    }
     let (low, high) = if lane.rate {
         (0.0, history_max(lane.history).max(1.0))
     } else {
@@ -464,33 +613,55 @@ pub(super) fn trend_lines_range(
     let span = (scale_max - scale_min).max(f64::EPSILON);
     let columns = resample_history(history, width, Instant::now());
     let sub_height = height * 8;
-    let levels: Vec<usize> = columns
+    // Every measured column keeps at least the lowest step, so an idle
+    // series reads as one continuous floor line instead of empty space. A
+    // column without a reading (a gap, or before the first sample) gets a
+    // dotted floor in the dim text color: unknown stays distinct from zero.
+    let levels: Vec<Option<usize>> = columns
         .iter()
-        .map(|sample| match sample {
-            Some(sample) => {
+        .map(|sample| {
+            sample.map(|sample| {
                 let normalized = ((sample - scale_min) / span).clamp(0.0, 1.0);
-                let filled = (normalized * sub_height as f64).round() as usize;
-                if *sample > 0.0 { filled.max(1) } else { filled }.min(sub_height)
-            }
-            None => 0,
+                ((normalized * sub_height as f64).round() as usize).clamp(1, sub_height)
+            })
         })
         .collect();
+    let gap_style = Style::default().fg(super::DIM_TEXT);
 
     (0..height)
         .map(|cell_y| {
             let row_from_bottom = height - 1 - cell_y;
             let shade = 0.35 + 0.65 * (row_from_bottom as f64 + 1.0) / height as f64;
-            let row: String = levels
-                .iter()
-                .map(|level| {
-                    let in_row = level.saturating_sub(row_from_bottom * 8).min(8);
-                    STEPS[in_row]
-                })
-                .collect();
-            Line::from(Span::styled(
-                row,
-                Style::default().fg(fade_toward_background(color, shade)),
-            ))
+            let style = Style::default().fg(fade_toward_background(color, shade));
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut run = String::new();
+            let mut run_is_gap = false;
+            for level in &levels {
+                let (glyph, is_gap) = match level {
+                    Some(level) => {
+                        let in_row = level.saturating_sub(row_from_bottom * 8).min(8);
+                        (STEPS[in_row], false)
+                    }
+                    None if row_from_bottom == 0 => ('·', true),
+                    None => (' ', false),
+                };
+                if is_gap != run_is_gap && !run.is_empty() {
+                    let text = std::mem::take(&mut run);
+                    spans.push(Span::styled(
+                        text,
+                        if run_is_gap { gap_style } else { style },
+                    ));
+                }
+                run_is_gap = is_gap;
+                run.push(glyph);
+            }
+            if !run.is_empty() {
+                spans.push(Span::styled(
+                    run,
+                    if run_is_gap { gap_style } else { style },
+                ));
+            }
+            Line::from(spans)
         })
         .collect()
 }
