@@ -182,6 +182,12 @@ pub(super) fn spawn_fast_worker(
                 .map(|at| at.elapsed() >= SLOW_SENSOR_REFRESH_INTERVAL)
                 .unwrap_or(true)
             {
+                // PDH may be unavailable at startup (early autostart, counter
+                // rebuild): retry on this slow cadence instead of giving up.
+                #[cfg(windows)]
+                if windows_frequency.is_none() {
+                    windows_frequency = crate::windows_host::CpuFrequencyCounter::open();
+                }
                 cpu_temperature_c = cpu_sensors.sample_temperature_c(&RealSys);
                 cpu_power_w = cpu_sensors.sample_power_w(&RealSys);
                 last_sensor_refresh = Some(Instant::now());

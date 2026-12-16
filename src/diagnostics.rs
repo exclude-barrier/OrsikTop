@@ -51,12 +51,13 @@ pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std:
     let logical = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    let report = render(
+    let report = render_with_native_frequency(
         &RealSys,
         logical,
         settings.auto_discovery,
         settings.server.as_deref(),
         &settings.gpu_selector,
+        native_cpu_frequency_mhz(),
     );
     print!("{report}");
     probe_llama(
@@ -67,6 +68,18 @@ pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// Live CPU clock from the Windows PDH counters (`None` elsewhere). The
+/// performance counter is a rate, so it needs a short measuring window.
+fn native_cpu_frequency_mhz() -> Option<f64> {
+    #[cfg(windows)]
+    return crate::windows_host::CpuFrequencyCounter::open().and_then(|mut counter| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        counter.sample_mhz()
+    });
+    #[cfg(not(windows))]
+    None
+}
+
 /// Build the diagnostics report as a string (testable without a TTY).
 ///
 /// The CPU, sensor and llama/discovery/mapping sections read only through
@@ -75,12 +88,26 @@ pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std:
 /// NVML cannot be injected — so those parts stay host-dependent even under a
 /// fixture. The llama section prints discovery + the mapping decision, not live
 /// connection state.
+#[cfg(test)]
 pub fn render<S: crate::system::Sys>(
     sys: &S,
     logical: usize,
     auto_discovery: bool,
     server: Option<&str>,
     gpu_selector: &GpuSelector,
+) -> String {
+    render_with_native_frequency(sys, logical, auto_discovery, server, gpu_selector, None)
+}
+
+/// [`render`] plus a CPU clock read from a native OS counter (Windows PDH),
+/// which `sys` cannot provide; it wins over the cpufreq reading.
+fn render_with_native_frequency<S: crate::system::Sys>(
+    sys: &S,
+    logical: usize,
+    auto_discovery: bool,
+    server: Option<&str>,
+    gpu_selector: &GpuSelector,
+    native_frequency_mhz: Option<f64>,
 ) -> String {
     let mut out = String::new();
 
@@ -90,7 +117,7 @@ pub fn render<S: crate::system::Sys>(
 
     cpu_section(&mut out, sys, logical);
     gpu_section(&mut out, sys, gpu_selector);
-    cpu_sensors_section(&mut out, sys);
+    cpu_sensors_section(&mut out, sys, native_frequency_mhz);
     llama_section(&mut out, sys, auto_discovery, server);
 
     out
@@ -253,18 +280,14 @@ fn provider_section(
     out.push_str(&format!("  unavailable: {}\n", join_or_none(&missing)));
 }
 
-fn cpu_sensors_section(out: &mut String, sys: &impl crate::system::Sys) {
+fn cpu_sensors_section(
+    out: &mut String,
+    sys: &impl crate::system::Sys,
+    native_frequency_mhz: Option<f64>,
+) {
     let mut sensors = CpuSensors::default();
     sensors.discover(sys);
-    #[cfg(windows)]
-    let native_freq = crate::windows_host::CpuFrequencyCounter::open().and_then(|mut counter| {
-        // The performance counter is a rate: it needs a short window.
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        counter.sample_mhz()
-    });
-    #[cfg(not(windows))]
-    let native_freq = None;
-    let freq = native_freq.or_else(|| sensors.sample_frequency_mhz(sys));
+    let freq = native_frequency_mhz.or_else(|| sensors.sample_frequency_mhz(sys));
     let temp = sensors.sample_temperature_c(sys);
     let power = sensors.sample_power_w(sys);
     out.push_str("CPU sensors\n");
