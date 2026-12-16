@@ -4,6 +4,8 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
 ### Fixed
 
 - **Idle SGLang shows 0.0 tok/s decode.** With no running request on any scheduler rank the DECODE value now reads `0.0 tok/s` like llama.cpp instead of `—`. An idle rank still never reports its stale last rate.
@@ -14,6 +16,8 @@ All notable changes to OrsikTop will be documented here.
 - **Process RAM no longer counts a memory-mapped model.** The RAM column showed RSS, which includes the file-backed pages of an mmapped GGUF: llama-server read 25 GiB while the system had 3 GiB in use. It now shows private memory (`RssAnon + RssShmem` on Linux, the smaller of working set and private bytes on Windows).
 - Under WSL2 and other hypervisors a known Intel hybrid desktop CPU (12th–14th gen) shows its real core count (i9-12900K: `16C/24T` instead of the guest's `12C/24T`). The CPU clock slot stays empty when the host has no live frequency.
 - The SYSTEM load row leaves out POWER, temperature and IOW when the host does not report them (WSL2, Windows) instead of printing dashes that the frame cut off.
+- A failed llama.cpp `/metrics` read no longer leaves a stale decode delta behind, so the first sample after the outage does not report a burst. A negative `n_tokens_max` gauge is ignored instead of showing as a `0` watermark.
+- `orsiktop uninstall` recognises `$CARGO_HOME/bin` as a Cargo install directory when `CARGO_HOME` is set, not only `~/.cargo/bin`.
 
 ### Added
 
