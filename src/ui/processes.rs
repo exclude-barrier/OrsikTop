@@ -172,8 +172,9 @@ pub(super) fn process_group_key<'a>(
 /// kernel reports them (Linux truncates to 15 characters), Windows names
 /// case-insensitively and with or without `.exe`.
 pub(super) fn is_os_service(program: &str) -> bool {
-    const LINUX_PREFIXES: &[&str] = &["init", "systemd", "Relay(", "(sd-pam)"];
+    const LINUX_PREFIXES: &[&str] = &["init-systemd(", "systemd", "Relay(", "(sd-pam)"];
     const LINUX: &[&str] = &[
+        "init",
         "agetty",
         "login",
         "cron",
@@ -239,9 +240,22 @@ pub(super) fn is_os_service(program: &str) -> bool {
     {
         return true;
     }
+    // Windows reports its kernel pseudo-processes without `.exe` and every
+    // service with it; a bare `dwm` or `system` is a Linux program.
+    const WINDOWS_KERNEL: &[&str] = &[
+        "System",
+        "Registry",
+        "System Idle Process",
+        "Secure System",
+        "Memory Compression",
+    ];
+    if WINDOWS_KERNEL.contains(&program) {
+        return true;
+    }
     let lower = program.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    WINDOWS.contains(&stem)
+    lower
+        .strip_suffix(".exe")
+        .is_some_and(|stem| WINDOWS.contains(&stem))
 }
 
 pub(super) fn take_pinned_group_rows<'a>(
@@ -344,7 +358,11 @@ pub(super) fn draw_processes(
             " PROCESSES{search_title} · PIN {} · SORT {sort_name} {sort_arrow} · {range}/{row_total} · {process_count} ",
             process.pid
         )
-    } else if let Some(program) = state.process_pinned_group.as_deref() {
+    } else if let Some(program) = state
+        .process_pinned_group
+        .as_deref()
+        .filter(|_| !pinned_group_rows.is_empty())
+    {
         format!(
             " PROCESSES{search_title} · PIN GROUP {program} · SORT {sort_name} {sort_arrow} · {range}/{row_total} · {process_count} "
         )

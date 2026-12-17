@@ -500,7 +500,10 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>, colu
     }
     // Row 2 names the unit of a rate lane, or the y range of a zoomed one.
     let range = lane.zoom.then(|| zoom_range(lane.history)).flatten();
-    let note = if lane.rate {
+    let note = if lane.rate && columns == StatColumns::NowOnly {
+        // Without the MAX column, name the peak the graph is scaled to.
+        stats.map(|(_, max)| format!(" max {}", compact_rate(max)))
+    } else if lane.rate {
         Some(" tok/s".to_string())
     } else {
         range.map(|(low, high)| format!(" {low:.0}–{high:.0}%"))

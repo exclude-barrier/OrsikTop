@@ -726,12 +726,12 @@ fn expanding_the_service_group_lists_its_members() {
 }
 
 #[test]
-fn windows_service_names_match_regardless_of_case_and_exe() {
+fn os_service_names_match_windows_services_but_not_same_named_linux_programs() {
     for name in [
         "svchost.exe",
         "CSRSS.EXE",
         "System",
-        "dwm",
+        "dwm.exe",
         "lsass.exe",
         "WmiPrvSE.exe",
     ] {
@@ -744,6 +744,10 @@ fn windows_service_names_match_regardless_of_case_and_exe() {
         "pwsh.exe",
         "python",
         "systemsettings",
+        "initdb",
+        "dwm",
+        "system",
+        "services",
     ] {
         assert!(!is_os_service(name), "{name}");
     }
@@ -761,6 +765,30 @@ fn keyboard_selection_survives_on_the_service_group() {
     state.process_selected_pid = Some(processes[1].identity());
     state.clamp_process_selection(&processes);
     assert_eq!(state.process_selected_pid, None);
+    assert_eq!(
+        state.process_selected_group.as_deref(),
+        Some(OS_SERVICES_GROUP)
+    );
+}
+
+#[test]
+fn service_group_selection_survives_opening_and_closing_the_search() {
+    let mut state = UiState::default();
+    let processes = vec![
+        named(1, "systemd", 1.0),
+        named(161, "cron", 0.5),
+        named(17119, "orsiktop", 9.0),
+    ];
+    state.process_selected_group = Some(OS_SERVICES_GROUP.to_string());
+    state.process_search_query = "cron".to_string();
+    state.clamp_process_selection(&processes);
+    assert_eq!(state.process_selected_pid, Some(processes[1].identity()));
+
+    // Back from a searched member group to the folded group.
+    state.process_selected_pid = None;
+    state.process_selected_group = Some("cron".to_string());
+    state.process_search_query.clear();
+    state.clamp_process_selection(&processes);
     assert_eq!(
         state.process_selected_group.as_deref(),
         Some(OS_SERVICES_GROUP)

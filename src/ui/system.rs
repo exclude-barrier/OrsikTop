@@ -577,10 +577,13 @@ pub(super) fn core_strip_rows(
                 }
             }
             let (first, last) = (chunk[0], chunk[chunk.len() - 1]);
-            spans.push(Span::styled(
-                format!(" {first:0digits$}–{last:0digits$}"),
-                Style::default().fg(super::DIM_TEXT),
-            ));
+            // The range only names a strip whose threads are consecutive.
+            if last - first + 1 == chunk.len() {
+                spans.push(Span::styled(
+                    format!(" {first:0digits$}–{last:0digits$}"),
+                    Style::default().fg(super::DIM_TEXT),
+                ));
+            }
             lines.push(Line::from(spans));
         }
     }
