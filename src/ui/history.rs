@@ -234,10 +234,13 @@ pub(super) fn draw_history(
     let stats_width = columns.width();
     // A header row (`NOW AVG MAX`) on top and a time axis at the bottom,
     // when the pane is tall enough to keep at least two lanes beside them.
-    // The header names the value columns and always comes first; the axis
-    // only takes a row once every lane fits at two rows above it.
+    // The header only takes a row when that costs no lane (a spare odd row,
+    // or every lane already fits); the axis only takes a row once every
+    // lane fits at two rows above it.
     let mut inner = inner;
-    if inner.height >= 6 {
+    let lanes_without_header = (inner.height as usize / 2).min(lanes.len());
+    let lanes_with_header = (inner.height.saturating_sub(1) as usize / 2).min(lanes.len());
+    if inner.height >= 6 && lanes_with_header >= lanes_without_header {
         frame.render_widget(
             Paragraph::new(stats_header_line(columns)),
             Rect::new(inner.x, inner.y, inner.width, 1),
