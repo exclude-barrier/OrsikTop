@@ -4,6 +4,19 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- **Live CPU clock on Windows.** The SYSTEM panel and `orsiktop diag` read the current clock from the PDH counters `Processor Information(_Total)` (`% Processor Performance` × `Processor Frequency`), as Task Manager does, instead of showing no clock. English counter paths keep it working on localized Windows.
+
+### Changed
+
+- **HISTORY** lanes show `NOW`, `AVG` and `MAX` columns under a header row, with a continuous baseline and a time axis. The header row is only drawn when it costs no lane, so PREFILL stays visible on short panels.
+- **CORES** in the SYSTEM panel is a compact core strip with a `busiest` line instead of the full per-core grid. Where the grid is still used (48-column panel), cells drop the `%` sign so 24 threads fit as four columns of six rows instead of the dot heatmap.
+- **PROCESSES** folds OS services (systemd, Windows services and similar) into one collapsible `system services` group. A search still lists every match individually.
+- README: removed "next release" notes for features shipped in 0.7.0 and named the Windows CPU clock source.
+
 ## [0.7.0] - 2026-12-16
 
 ### Fixed
