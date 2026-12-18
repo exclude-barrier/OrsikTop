@@ -1,5 +1,7 @@
 //! Rendered history headers must distinguish absent/stale values from zero.
-use super::super::history::{draw_llm_rate_history_column, draw_single_history_lane};
+use super::super::history::{
+    draw_llm_rate_history_column, draw_single_history_lane, history_stats,
+};
 use super::super::*;
 
 fn render_column(kind: u8, samples: &VecDeque<TimedSample>, observed: Option<Instant>) -> String {
@@ -67,7 +69,12 @@ fn current_zero_history_is_a_real_measurement_but_a_later_gap_is_not() {
         let text = render_column(kind, &samples, Some(now));
         // A measured zero stays a measured zero (`compact_rate(0.0)` -> "0").
         assert!(
-            text.contains(if kind == 0 { "0%" } else { "0 tok/s" }),
+            // The history lane shows bare rates under its `tok/s` unit.
+            text.contains(match kind {
+                0 => "0%",
+                1 => " 0 ",
+                _ => "0 tok/s",
+            }),
             "{text}"
         );
         assert!(!text.contains('—'), "{text}");
@@ -131,7 +138,7 @@ fn missing_or_held_llm_rates_are_not_presented_as_current_history_values() {
         &state.llm_history.decode,
         state.llm_history.last_observed_at
     )
-    .contains("42.0 tok/s"));
+    .contains("42.0"));
     for llm in [
         LlmStats {
             connected: true,
@@ -267,4 +274,102 @@ fn last_active_rate_skips_trailing_zeros() {
     }]
     .into();
     assert_eq!(last_active_rate(&idle), None);
+}
+
+fn render_pane(state: &UiState, width: u16, height: u16) -> Vec<String> {
+    let area = Rect::new(0, 0, width, height);
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| draw_history(frame, area, state, true))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+fn samples(values: &[f64]) -> VecDeque<TimedSample> {
+    let now = Instant::now();
+    let count = values.len() as u32;
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| TimedSample {
+            // Spread over the whole window so the graph is measured edge to edge.
+            at: now
+                - Duration::from_secs(u64::from(55 * (count - 1 - index as u32) / count.max(2))),
+            value: *value,
+        })
+        .collect()
+}
+
+#[test]
+fn history_stats_average_only_active_rate_samples() {
+    let rates = samples(&[0.0, 0.0, 300.0, 200.0]);
+    assert_eq!(history_stats(&rates, true), Some((250.0, 300.0)));
+    assert_eq!(history_stats(&rates, false), Some((125.0, 300.0)));
+    // A measured idle window is a real zero, not unknown.
+    assert_eq!(history_stats(&samples(&[0.0, 0.0]), true), Some((0.0, 0.0)));
+    assert_eq!(history_stats(&samples(&[f64::NAN]), true), None);
+    assert_eq!(history_stats(&VecDeque::new(), false), None);
+}
+
+#[test]
+fn history_pane_names_now_avg_max_and_the_time_axis() {
+    let mut state = UiState::default();
+    state.gpu_history = samples(&[20.0, 60.0, 10.0]);
+    state.last_host_sample_at = state.gpu_history.back().map(|sample| sample.at);
+    let rows = render_pane(&state, 90, 20);
+    let text = rows.join("\n");
+    let header = rows.iter().find(|row| row.contains("NOW")).expect(&text);
+    assert!(header.contains("AVG") && header.contains("MAX"), "{text}");
+    let gpu = rows.iter().find(|row| row.contains(" GPU")).expect(&text);
+    for needle in ["10%", "30%", "60%"] {
+        assert!(gpu.contains(needle), "{needle} missing in {gpu:?}\n{text}");
+    }
+    let axis = rows.iter().find(|row| row.contains("now")).expect(&text);
+    assert!(axis.contains("−60 s"), "{text}");
+}
+
+#[test]
+fn idle_and_unknown_lanes_draw_a_baseline_instead_of_blank_space() {
+    let mut state = UiState::default();
+    state.gpu_history = samples(&[0.0, 0.0, 0.0]);
+    state.last_host_sample_at = state.gpu_history.back().map(|sample| sample.at);
+    state.llm_history.decode = samples(&[f64::NAN]);
+    let rows = render_pane(&state, 90, 20);
+    let text = rows.join("\n");
+    let lane_rows = |title: &str| -> String {
+        let start = rows
+            .iter()
+            .position(|row| row.contains(title))
+            .expect(&text);
+        rows[start..(start + 3).min(rows.len())].join("\n")
+    };
+    // A measured zero is a solid floor, an unknown reading a dotted one.
+    assert!(lane_rows(" GPU").contains("▁▁▁▁"), "{text}");
+    assert!(lane_rows(" DECODE").contains("····"), "{text}");
+}
+
+#[test]
+fn narrow_history_pane_drops_avg_and_max_before_the_graph() {
+    let mut state = UiState::default();
+    state.gpu_history = samples(&[20.0, 60.0, 10.0]);
+    state.last_host_sample_at = state.gpu_history.back().map(|sample| sample.at);
+    let rows = render_pane(&state, 40, 16);
+    let text = rows.join("\n");
+    assert!(!text.contains("AVG"), "{text}");
+    let start = rows
+        .iter()
+        .position(|row| row.contains(" GPU"))
+        .expect(&text);
+    assert!(rows[start].contains("10%"), "{text}");
+    // The graph keeps drawing beside the NOW column.
+    let graph = rows[start..start + 2].join("");
+    assert!(graph.contains('█') || graph.contains('▁'), "{text}");
 }

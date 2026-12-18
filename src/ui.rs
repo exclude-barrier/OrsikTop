@@ -65,12 +65,13 @@ use llm::{
     valid_cache_counter,
 };
 use processes::{
-    draw_processes, grouped_process_rows_filtered, process_row_target, take_pinned_group_rows,
+    draw_processes, grouped_process_rows_filtered, process_group_key, process_row_target,
+    take_pinned_group_rows,
 };
 #[cfg(test)]
 use processes::{
-    grouped_process_rows, process_group_line_wide, process_header_wide, process_matches_search,
-    sorted_processes_with_pin,
+    grouped_process_rows, is_os_service, process_group_line_wide, process_header_wide,
+    process_matches_search, sorted_processes_with_pin, OS_SERVICES_GROUP,
 };
 use state_llm::{LlmHistory, TimedSample};
 use state_process::{
@@ -80,7 +81,7 @@ use state_process::{
 use state_settings::SettingsField;
 #[cfg(test)]
 use system::{
-    core_heatmap_rows, core_usage_color, core_usage_glyph, physical_core_average,
+    core_heatmap_rows, core_strip_rows, core_usage_color, core_usage_glyph, physical_core_average,
     physical_core_color, system_full_view,
 };
 use system::{draw_system, load_average_text, system_panel_height};

@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use super::gpu_panel::temperature_color;
-use super::widgets::fine_bar;
+
 use super::widgets::panel_block;
 use super::widgets::{
     bytes_to_gib, clamp_percent, compact_cpu_model, display_width, interpolate_stops, label_span,
@@ -39,8 +39,9 @@ pub(super) fn system_panel_height(system: &SystemStats) -> u16 {
             .max(1);
         return (rows as u16 + 10).max(13);
     }
-    // Fixed rows (3 meters, load line, spacer, CORES label) plus six core rows.
-    14
+    // Fixed rows (3 meters, load line, spacer) plus the core strip, a
+    // second strip row for wide boxes and the busiest-threads line.
+    12
 }
 
 /// Whether the SYSTEM panel renders the full view (fixed telemetry rows + the
@@ -247,14 +248,15 @@ pub(super) fn draw_system(frame: &mut Frame, area: Rect, system: &SystemStats) {
             &system.cpu_topology.physical_core_groups,
             inner.width,
         ));
-    } else if let Some(grid) = core_bar_grid_rows(
+    } else if let Some(strips) = core_strip_rows(
         &system.per_cpu_usage,
+        &system.cpu_topology.core_kinds,
         &system.cpu_topology.online,
         inner.width,
-        core_rows,
-    ) {
-        lines.push(Line::from(vec![label_span(" CORES")]));
-        lines.extend(grid);
+    )
+    .filter(|strips| strips.len() <= core_rows + 1)
+    {
+        lines.extend(strips);
     } else {
         // The heatmap encodes load as glyph and tint; name the steps.
         let legend = core_rows > 1;
@@ -503,72 +505,119 @@ pub(super) fn mini_core_bar_spans(percent: f64, width: usize, color: Color) -> V
     spans
 }
 
-/// Per-core list as in mockup A: `NN ━━━━ NN` cells (thread, bar, load in
-/// percent without the sign), filled column by column. The widest bar that
-/// fits `max_rows` wins. Returns `None` when the cores do not fit even with
-/// the shortest bar; the caller then falls back to the denser heatmap.
-pub(super) fn core_bar_grid_rows(
+/// Variant 1 core view: one thin strip of threads per core kind (P, E, or a
+/// single strip when the box does not report kinds) with the thread range,
+/// then a line naming the busiest threads. Each thread is one `█` cell tinted
+/// by load (`core_usage_color`); an offline thread is a `—` hole. Long
+/// strips wrap. Returns `None` when not even a short strip fits; the caller
+/// then falls back to the denser heatmap.
+pub(super) fn core_strip_rows(
     usages: &[f64],
+    kinds: &[CpuCoreKind],
     online: &[bool],
     width: u16,
-    max_rows: usize,
 ) -> Option<Vec<Line<'static>>> {
-    if usages.is_empty() || max_rows == 0 {
+    if usages.is_empty() {
         return None;
     }
+    const PREFIX: &str = " CORES  ";
     let digits = usages.len().saturating_sub(1).to_string().len().max(2);
-    // One leading space; the last column needs no trailing separator.
-    let available = width.saturating_sub(1) as usize + 1;
-    for bar in [6usize, 5, 4, 3, 2] {
-        // "NN ━━━━ NNN" plus one separating space.
-        let cell = digits + 1 + bar + 4 + 1;
-        let cols = (available / cell).max(1);
-        let rows = usages.len().div_ceil(cols);
-        if rows > max_rows {
-            continue;
+    let split = kinds
+        .iter()
+        .any(|kind| matches!(kind, CpuCoreKind::Efficiency | CpuCoreKind::LowPower));
+    let kind_of = |index: usize| kinds.get(index).copied().unwrap_or_default();
+    let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
+    if split {
+        for (label, wanted) in [
+            ("P ", CpuCoreKind::Performance),
+            ("E ", CpuCoreKind::Efficiency),
+            ("L ", CpuCoreKind::LowPower),
+            ("? ", CpuCoreKind::Unknown),
+        ] {
+            let members: Vec<usize> = (0..usages.len())
+                .filter(|index| kind_of(*index) == wanted)
+                .collect();
+            if !members.is_empty() {
+                groups.push((label, members));
+            }
         }
-        let lines = (0..rows)
-            .map(|row| {
-                let mut spans = vec![Span::raw(" ")];
-                for col in 0..cols {
-                    let index = col * rows + row;
-                    let Some(&usage) = usages.get(index) else {
-                        break;
-                    };
-                    if col > 0 {
-                        spans.push(Span::raw(" "));
-                    }
-                    let is_online = online.get(index).copied().unwrap_or(true);
-                    let color = if is_online {
-                        physical_core_color(usage, SYS_ACCENT)
-                    } else {
-                        MUTED
-                    };
-                    spans.push(Span::styled(
-                        format!("{index:0digits$} "),
-                        Style::default().fg(MUTED),
-                    ));
-                    if is_online {
-                        let (filled, empty) = fine_bar(usage, bar);
-                        spans.push(Span::styled(filled, Style::default().fg(color)));
-                        spans.push(Span::styled(empty, Style::default().fg(BAR_EMPTY)));
-                        spans.push(Span::styled(
-                            format!(" {:>3.0}", clamp_percent(usage)),
-                            Style::default().fg(WHITE),
-                        ));
-                    } else {
-                        spans.push(Span::styled(
-                            format!("{:>width$}", "off", width = bar + 4),
-                            Style::default().fg(MUTED),
-                        ));
-                    }
-                }
-                Line::from(spans)
-            })
-            .collect();
-        return Some(lines);
+    } else {
+        groups.push(("", (0..usages.len()).collect()));
     }
-    None
+    let label_width = if split { 2 } else { 0 };
+    // ` 00–15`: a space, two thread numbers and the dash.
+    let suffix_width = 2 * digits + 2;
+    let cells_per_row = (width as usize).saturating_sub(PREFIX.len() + label_width + suffix_width);
+    if cells_per_row < 4 {
+        return None;
+    }
+
+    let mut lines = Vec::new();
+    for (label, members) in &groups {
+        for (chunk_index, chunk) in members.chunks(cells_per_row).enumerate() {
+            let lead = if lines.is_empty() {
+                label_span(PREFIX)
+            } else {
+                Span::raw(" ".repeat(PREFIX.len()))
+            };
+            let mut spans = vec![lead];
+            if split {
+                let text = if chunk_index == 0 { *label } else { "  " };
+                spans.push(Span::styled(text, Style::default().fg(MUTED)));
+            }
+            for &index in chunk {
+                let usage = usages[index];
+                if online.get(index).copied().unwrap_or(true) {
+                    spans.push(Span::styled(
+                        "█",
+                        Style::default().fg(core_usage_color(usage)),
+                    ));
+                } else {
+                    spans.push(Span::styled("—", Style::default().fg(MUTED)));
+                }
+            }
+            let (first, last) = (chunk[0], chunk[chunk.len() - 1]);
+            // The range only names a strip whose threads are consecutive.
+            if last - first + 1 == chunk.len() {
+                spans.push(Span::styled(
+                    format!(" {first:0digits$}–{last:0digits$}"),
+                    Style::default().fg(super::DIM_TEXT),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+
+    // `busiest  02 41%  07 12%  01 2%`: the three busiest online threads.
+    let mut ranked: Vec<(usize, f64)> = usages
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(index, usage)| usage.is_finite() && online.get(*index).copied().unwrap_or(true))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    if !ranked.is_empty() {
+        let mut spans = vec![
+            Span::raw(" ".repeat(PREFIX.len())),
+            Span::styled("busiest", Style::default().fg(MUTED)),
+        ];
+        for (index, usage) in ranked.into_iter().take(3) {
+            spans.push(Span::styled(
+                format!("  {index:0digits$}"),
+                Style::default().fg(WHITE),
+            ));
+            spans.push(Span::styled(
+                format!(" {:.0}%", clamp_percent(usage)),
+                Style::default().fg(MUTED),
+            ));
+        }
+        let mut line = Line::from(spans);
+        while line.width() > width as usize && line.spans.len() > 4 {
+            line.spans.truncate(line.spans.len() - 2);
+        }
+        lines.push(line);
+    }
+    Some(lines)
 }
 
 pub(super) fn core_heatmap_rows(
