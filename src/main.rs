@@ -14,6 +14,7 @@ mod gpu_map;
 mod llama;
 mod providers;
 mod redact;
+mod remote_gpu;
 mod server_editor;
 mod sglang;
 mod strata;
@@ -113,6 +114,15 @@ struct Args {
     /// invocation fail. `--gpu` simply takes precedence below.
     #[arg(long, env = "ORSIKTOP_GPU_INDEX")]
     gpu_index: Option<u32>,
+
+    /// GPU telemetry of a remote inference host, for this run: an SSH login
+    /// that runs `nvidia-smi` (`ssh://user@host`, key authentication) or a
+    /// Prometheus GPU exporter (`http://host:9400`, DCGM or
+    /// nvidia_gpu_exporter). Repeatable; added to `gpu_sources` from the
+    /// config. Matched to servers by host; `ssh://alias?host=<address>`
+    /// names the server host when the SSH name differs.
+    #[arg(long = "gpu-source", value_name = "SOURCE")]
+    gpu_sources: Vec<String>,
 }
 
 struct TerminalGuard;
@@ -153,7 +163,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if let Some(gpu_index) = args.gpu_index {
         settings.gpu_selector = GpuSelector::Index(gpu_index);
     }
+    settings
+        .gpu_sources
+        .extend(args.gpu_sources.iter().cloned());
     settings = settings.sanitized();
+    // A mistyped source would otherwise silently show nothing inside the TUI.
+    for raw in &settings.gpu_sources {
+        if let Err(err) = remote_gpu::parse_source(raw) {
+            return Err(format!("invalid GPU source: {err}").into());
+        }
+    }
 
     if let Some(command) = args.command.as_ref() {
         return match command {

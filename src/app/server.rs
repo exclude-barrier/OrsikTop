@@ -86,6 +86,8 @@ pub(crate) fn build_server_summaries(
                 context_size: stats.map_or(0, |stats| stats.context_size),
                 context_is_kv_pool: stats.is_some_and(|stats| stats.context_is_kv_pool),
                 generation_tps: stats.and_then(|stats| stats.generation_tps),
+                // Filled per paint from the GPU sources (`annotate_servers`).
+                host_gpu: None,
             }
         })
         .collect()

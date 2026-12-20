@@ -4,6 +4,13 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Remote GPUs.** A remote GPU source (`gpu_sources=` in the config, `--gpu-source` for one run) reads the GPUs of another inference host without installing anything that keeps running there: `ssh://user@host` streams `nvidia-smi` over the user's SSH keys (`BatchMode`, reconnect with back-off), an `http(s)://` URL reads an NVIDIA DCGM exporter or `nvidia_gpu_exporter`. Sources match servers by host (`?host=` for SSH aliases).
+- **VRAM per server.** The server strip and the selector show the VRAM of each server's box: this machine's GPUs for local servers, the remote source for remote ones.
+- **REMOTE GPUs table.** Selecting a remote server with a source adds a table of that host's GPUs (utilization, VRAM, power, temperature, trend) above the GPU panels; a failing source shows its error there.
+- `orsiktop diag` samples each remote GPU source once.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

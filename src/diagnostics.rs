@@ -45,6 +45,12 @@ const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 /// any configured endpoint past the cap is listed as not monitored. The
 /// default single-server report is unchanged.
 pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let result = run_report(settings, multi);
+    probe_remote_gpus(&settings.gpu_sources);
+    result
+}
+
+fn run_report(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std::error::Error>> {
     if multi {
         return run_multi(settings);
     }
@@ -66,6 +72,55 @@ pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std:
         settings.server.as_deref(),
     );
     Ok(())
+}
+
+/// Sample every configured remote GPU source once (bounded, read-only) and
+/// print one secret-free line per source.
+fn probe_remote_gpus(sources: &[String]) {
+    if sources.is_empty() {
+        return;
+    }
+    println!("Remote GPU sources");
+    for raw in sources {
+        let source = match crate::remote_gpu::parse_source(raw) {
+            Ok(source) => source,
+            Err(err) => {
+                println!("  invalid    : {err}");
+                continue;
+            }
+        };
+        let result = crate::app::probe_remote_gpu_source(&source);
+        println!("{}", remote_gpu_probe_line(&source, &result));
+    }
+}
+
+/// One diagnostics line for a probed remote GPU source.
+fn remote_gpu_probe_line(
+    source: &crate::remote_gpu::RemoteGpuSource,
+    result: &Result<Vec<crate::domain::GpuStats>, String>,
+) -> String {
+    let head = format!("  {} (servers on {})", source.label, source.host);
+    match result {
+        Ok(gpus) => {
+            let rows: Vec<String> = gpus
+                .iter()
+                .map(|gpu| {
+                    let vram = match (gpu.memory_used_mib, gpu.memory_total_mib) {
+                        (Some(used), Some(total)) => {
+                            format!("{:.1}/{:.1} GiB", used / 1024.0, total / 1024.0)
+                        }
+                        _ => "VRAM —".to_string(),
+                    };
+                    let util = gpu
+                        .utilization
+                        .map_or("—".to_string(), |value| format!("{value:.0}%"));
+                    format!("GPU{} {} · {vram} · {util}", gpu.index, gpu.name)
+                })
+                .collect();
+            format!("{head}: ok · {}", rows.join(" | "))
+        }
+        Err(err) => format!("{head}: error · {err}"),
+    }
 }
 
 /// Live CPU clock from the Windows PDH counters (`None` elsewhere). The

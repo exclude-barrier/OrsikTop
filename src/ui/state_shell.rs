@@ -60,11 +60,77 @@ impl UiState {
         self.gpu_fleet = gpus.to_vec();
     }
 
+    /// This machine's GPUs for the per-server host load: the multi-GPU rows,
+    /// or the single detail GPU on a one-GPU host.
+    pub(crate) fn local_gpu_rows(&self, detail: &GpuStats) -> Vec<GpuStats> {
+        if !self.gpu_fleet.is_empty() {
+            self.gpu_fleet.clone()
+        } else if detail.available {
+            vec![detail.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The remote GPU source shown in the REMOTE GPUs table (the selected
+    /// server's host), or `None` for a local server or an uncovered host.
+    pub(crate) fn set_remote_gpu(&mut self, host: Option<crate::remote_gpu::RemoteGpuHost>) {
+        self.remote_gpu = host;
+    }
+
+    pub(crate) fn remote_gpu(&self) -> Option<&crate::remote_gpu::RemoteGpuHost> {
+        self.remote_gpu.as_ref()
+    }
+
+    /// Extend the utilization trend of every GPU of a remote source after a
+    /// new sample (or mark a gap when the source failed).
+    pub(crate) fn push_remote_gpu_sample(&mut self, host: &crate::remote_gpu::RemoteGpuHost) {
+        let now = Instant::now();
+        let prefix = format!("{}|", host.key);
+        if host.gpus.is_empty() {
+            for (_, history) in self
+                .remote_gpu_history
+                .iter_mut()
+                .filter(|(key, _)| key.starts_with(&prefix))
+            {
+                history::mark_history_gap(history, now);
+            }
+            return;
+        }
+        self.remote_gpu_history.retain(|key, _| {
+            !key.starts_with(&prefix)
+                || host
+                    .gpus
+                    .iter()
+                    .any(|gpu| *key == remote_history_key(&host.key, gpu))
+        });
+        for gpu in &host.gpus {
+            let history = self
+                .remote_gpu_history
+                .entry(remote_history_key(&host.key, gpu))
+                .or_insert_with(|| VecDeque::with_capacity(600));
+            match gpu.utilization.filter(|value| value.is_finite()) {
+                Some(value) => history::push_history_at(history, value, now),
+                None => history::mark_history_gap(history, now),
+            }
+        }
+    }
+
     /// The selector pinned by a click at `(x, y)` on a GPU table row.
     pub(crate) fn click_gpu_row(&self, x: u16, y: u16) -> Option<GpuSelector> {
         self.gpu_table_hits
             .iter()
             .find(|(rect, _)| rect_contains(*rect, x, y))
             .map(|(_, selector)| selector.clone())
+    }
+}
+
+/// Trend key of one remote GPU: source, then device identity or index.
+pub(crate) fn remote_history_key(source: &str, gpu: &GpuStats) -> String {
+    let device = gpu.device.key();
+    if device.is_empty() {
+        format!("{source}|#{}", gpu.index)
+    } else {
+        format!("{source}|{device}")
     }
 }

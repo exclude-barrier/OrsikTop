@@ -143,6 +143,11 @@ pub struct UiState {
     gpu_fleet: Vec<GpuStats>,
     /// Utilization trend per GPU of the table, keyed by `DeviceId::key()`.
     gpu_fleet_history: HashMap<String, VecDeque<TimedSample>>,
+    /// GPU source of the selected server's host, when it is remote and a
+    /// source covers it. Drawn as the REMOTE GPUs table.
+    remote_gpu: Option<crate::remote_gpu::RemoteGpuHost>,
+    /// Utilization trends of remote GPUs, keyed `source|device`.
+    remote_gpu_history: HashMap<String, VecDeque<TimedSample>>,
     /// Clickable table rows from the last frame and the selector each pins.
     gpu_table_hits: Vec<(Rect, GpuSelector)>,
     vram_history: VecDeque<TimedSample>,
@@ -193,6 +198,9 @@ pub struct UiState {
     /// Additional configured endpoints, preserved verbatim across a settings
     /// save (the dialog edits host/port of the primary endpoint).
     settings_servers: Vec<String>,
+    /// Remote GPU sources carried through the dialog unchanged (they are
+    /// edited in the config file or with `--gpu-source`).
+    settings_gpu_sources: Vec<String>,
     /// Highlighted entry of the additional-server list.
     settings_server_index: usize,
     /// Text of the not-yet-committed server entry. `Some` means the list is in
@@ -222,6 +230,8 @@ impl Default for UiState {
             gpu_history: VecDeque::with_capacity(600),
             gpu_fleet: Vec::new(),
             gpu_fleet_history: HashMap::new(),
+            remote_gpu: None,
+            remote_gpu_history: HashMap::new(),
             gpu_table_hits: Vec::new(),
             vram_history: VecDeque::with_capacity(600),
             cpu_history: VecDeque::with_capacity(600),
@@ -260,6 +270,7 @@ impl Default for UiState {
             settings_offline_grace_ms: "2500".to_string(),
             settings_auto_discovery: true,
             settings_servers: Vec::new(),
+            settings_gpu_sources: Vec::new(),
             settings_server_index: 0,
             settings_server_draft: None,
             settings_server_edit_index: None,

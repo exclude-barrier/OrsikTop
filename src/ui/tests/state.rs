@@ -212,6 +212,8 @@ fn expanded_settings_build_runtime_config() {
         process_refresh_ms: 1500,
         offline_grace_ms: 3000,
         auto_discovery: false,
+        // Not editable in the dialog, but a save must keep it.
+        gpu_sources: vec!["ssh://chris@192.168.178.89".to_string()],
     };
     state.open_settings("http://127.0.0.1:8081", &settings);
     assert_eq!(state.settings_config().unwrap(), settings);

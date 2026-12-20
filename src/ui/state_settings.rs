@@ -37,6 +37,7 @@ impl UiState {
         self.settings_offline_grace_ms = settings.offline_grace_ms.to_string();
         self.settings_auto_discovery = settings.auto_discovery;
         self.settings_servers = settings.servers.clone();
+        self.settings_gpu_sources = settings.gpu_sources.clone();
         self.settings_server_index = 0;
         self.settings_server_draft = None;
         self.settings_server_edit_index = None;
@@ -393,6 +394,7 @@ impl UiState {
             process_refresh_ms,
             offline_grace_ms,
             auto_discovery: self.settings_auto_discovery,
+            gpu_sources: self.settings_gpu_sources.clone(),
         })
     }
 
