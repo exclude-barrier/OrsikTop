@@ -199,11 +199,11 @@ fn run_ssh(
     };
     let mut backoff = BACKOFF_MIN;
     while !stop.load(Ordering::Relaxed) {
-        let args = ssh_args(
-            destination,
-            port,
-            Some(interval(refresh_ms).as_millis() as u64),
-        );
+        // `nvidia-smi -lms` gets its interval once; a refresh change restarts
+        // the stream so samples keep arriving at the cadence the stale limit
+        // in the app loop expects.
+        let stream_interval = interval(refresh_ms);
+        let args = ssh_args(destination, port, Some(stream_interval.as_millis() as u64));
         let mut child = match ssh_command(&args).spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -244,6 +244,7 @@ fn run_ssh(
         let mut batcher = SmiBatcher::default();
         // Last stdout line that was not GPU data (`NVIDIA-SMI has failed…`).
         let mut stdout_noise = String::new();
+        let mut restart = false;
         loop {
             if stop.load(Ordering::Relaxed) {
                 stop_child(&mut child);
@@ -271,9 +272,21 @@ fn run_ssh(
                         }
                     }
                 },
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if interval(refresh_ms) != stream_interval {
+                        restart = true;
+                        stop_child(&mut child);
+                        break;
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+        }
+        if restart {
+            if let Some(reader) = stderr_reader {
+                let _ = reader.join();
+            }
+            continue;
         }
 
         let status = child.wait();

@@ -62,7 +62,7 @@ OrsikTop's own GPU panels describe the machine it runs on. For a server on anoth
 | SSH | `ssh://user@host`, `ssh://user@host:2222` | An SSH server, key authentication for your user, and `nvidia-smi` in `PATH` (Linux or Windows with the NVIDIA driver) |
 | Exporter | `http://host:9400`, `https://host/gpu/metrics` | A running Prometheus GPU exporter: NVIDIA DCGM exporter (`DCGM_FI_DEV_*`) or `nvidia_gpu_exporter` (`nvidia_smi_*`). A bare host URL reads `/metrics` |
 
-An SSH source keeps one `ssh … nvidia-smi --query-gpu=… -lms <refresh>` session open; `nvidia-smi` runs only while OrsikTop is connected and ends with the connection. OrsikTop runs `ssh` with `BatchMode=yes`, so it never asks for a password; a missing key shows the SSH error instead. A host you never connected to is trusted on first use (`StrictHostKeyChecking=accept-new`); a changed host key is refused. A dropped connection is retried with a back-off of 2 to 30 seconds. An exporter source is polled at the refresh interval.
+An SSH source keeps one `ssh … nvidia-smi --query-gpu=… -lms <refresh>` session open; `nvidia-smi` runs only while OrsikTop is connected and ends with the connection. OrsikTop runs `ssh` with `BatchMode=yes`, so it never asks for a password or a host-key confirmation; a missing key shows the SSH error instead. Connect once interactively (`ssh user@host`) so the host key is in your `known_hosts`; until then the source reports `Host key verification failed`. Your own SSH config (aliases, ports, identity files) applies. A dropped connection is retried with a back-off of 2 to 30 seconds. An exporter source is polled at the refresh interval.
 
 A source covers every monitored server on the same host (URL host, case-insensitive). When the SSH name differs from the server address, for example an SSH config alias, name the server host with `?host=`: `ssh://desktop?host=192.168.178.89`.
 
@@ -72,7 +72,7 @@ With a source configured:
 - Selecting a remote server adds a **REMOTE GPUs · host** table above the GPU panels: utilization, VRAM, power, temperature and a trend per remote GPU. A failing source keeps one row with its error (`Permission denied (publickey)`, `Connection refused`, `no GPU metrics`).
 - A reading older than five refresh intervals (at least 5 s) is dropped instead of shown as live.
 
-Add sources in the configuration file (`gpu_sources=`) or for one run with `--gpu-source`. `orsiktop diag` samples each source once and prints the result, which is the quickest way to check an SSH setup:
+Add sources in the configuration file (`gpu_sources=`) or for one run with `--gpu-source`; a `--gpu-source` is never saved to the config. `orsiktop diag` samples each source once and prints the result, which is the quickest way to check an SSH setup:
 
 ```bash
 orsiktop --gpu-source ssh://chris@192.168.178.89 diag

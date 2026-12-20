@@ -193,10 +193,6 @@ pub(crate) fn ssh_args(
         "BatchMode=yes".to_string(),
         "-o".to_string(),
         "ConnectTimeout=5".to_string(),
-        // Trust a host on first use like an interactive login would offer,
-        // but still refuse a changed key.
-        "-o".to_string(),
-        "StrictHostKeyChecking=accept-new".to_string(),
         "-o".to_string(),
         "ServerAliveInterval=5".to_string(),
         "-o".to_string(),
@@ -374,6 +370,11 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
             "DCGM_FI_DEV_MEM_CLOCK" => gpu.memory_clock_mhz = ok.then_some(value),
             "DCGM_FI_DEV_FAN_SPEED" => gpu.fan_percent = ok.then_some(value),
             "nvidia_smi_gpu_info" => {}
+            // Older exporter versions publish the index as its own series.
+            "nvidia_smi_index" if ok && !row.has_index => {
+                gpu.index = value as u32;
+                row.has_index = true;
+            }
             "nvidia_smi_utilization_gpu_ratio" => gpu.utilization = ok.then_some(value * 100.0),
             "nvidia_smi_utilization_memory_ratio" => {
                 gpu.memory_utilization = ok.then_some(value * 100.0)
@@ -729,6 +730,7 @@ nvidia_smi_command_exit_code 0
 "#;
         let gpus = parse_exporter(body);
         assert_eq!(gpus.len(), 1);
+        assert_eq!(gpus[0].index, 0);
         let gpu = &gpus[0];
         assert_eq!(gpu.name, "NVIDIA GeForce RTX 4090");
         assert_eq!(gpu.device.pci_bdf.as_deref(), Some("0000:01:00.0"));
@@ -738,6 +740,22 @@ nvidia_smi_command_exit_code 0
         assert_eq!(gpu.power_limit_w, Some(450.0));
         assert!((gpu.fan_percent.unwrap() - 54.0).abs() < 1e-9);
         assert_eq!(gpu.pstate, "P2");
+    }
+
+    #[test]
+    fn exporter_reads_the_index_series_when_gpu_info_has_no_index_label() {
+        let body = r#"
+nvidia_smi_gpu_info{uuid="b",name="RTX 3090"} 1
+nvidia_smi_index{uuid="b"} 1
+nvidia_smi_memory_used_bytes{uuid="b"} 1048576
+nvidia_smi_gpu_info{uuid="a",name="RTX 4090"} 1
+nvidia_smi_index{uuid="a"} 0
+nvidia_smi_memory_used_bytes{uuid="a"} 1048576
+"#;
+        let gpus = parse_exporter(body);
+        assert_eq!(gpus.len(), 2);
+        assert_eq!((gpus[0].index, gpus[0].name.as_str()), (0, "RTX 4090"));
+        assert_eq!((gpus[1].index, gpus[1].name.as_str()), (1, "RTX 3090"));
     }
 
     #[test]

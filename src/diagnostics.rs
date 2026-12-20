@@ -44,9 +44,16 @@ const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 /// --servers`): every monitored endpoint is probed (bounded, read-only) and
 /// any configured endpoint past the cap is listed as not monitored. The
 /// default single-server report is unchanged.
-pub fn run(settings: &config::AppConfig, multi: bool) -> Result<(), Box<dyn std::error::Error>> {
+///
+/// `gpu_sources` are the remote GPU sources of this run (saved plus
+/// `--gpu-source`); each is sampled once after the report.
+pub fn run(
+    settings: &config::AppConfig,
+    multi: bool,
+    gpu_sources: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let result = run_report(settings, multi);
-    probe_remote_gpus(&settings.gpu_sources);
+    probe_remote_gpus(gpu_sources);
     result
 }
 

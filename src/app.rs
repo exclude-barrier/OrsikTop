@@ -150,6 +150,7 @@ impl RedrawScheduler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     server: &str,
@@ -165,6 +166,9 @@ pub fn run(
     servers: crate::ServerList,
     // Stable key of the server selected at startup.
     default_selected: String,
+    // Remote GPU sources for this run (saved plus `--gpu-source`), already
+    // validated by `main`.
+    gpu_sources: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Endpoint, local server identity and origin are tracked together but
     // compared independently: a stable URL can still get a new identity, and
@@ -199,8 +203,7 @@ pub fn run(
 
     // Remote GPU sources: GPU telemetry of other inference hosts. Invalid
     // entries were rejected before the TUI started (`main`).
-    let remote_sources: Vec<crate::remote_gpu::RemoteGpuSource> = settings
-        .gpu_sources
+    let remote_sources: Vec<crate::remote_gpu::RemoteGpuSource> = gpu_sources
         .iter()
         .filter_map(|raw| crate::remote_gpu::parse_source(raw).ok())
         .collect();
