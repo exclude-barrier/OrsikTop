@@ -51,7 +51,8 @@ pub(crate) struct RemoteGpuSource {
     pub kind: SourceKind,
     /// Lower-case host the source is matched against server endpoints with.
     pub host: String,
-    /// Secret-free display label (`ssh chris@desktop`, `exporter host:9400`).
+    /// Secret-free display label (`ssh desktop`, `exporter host:9400`), without
+    /// user names, paths or query values.
     pub label: String,
 }
 
@@ -106,9 +107,11 @@ pub(crate) fn parse_source(raw: &str) -> Result<RemoteGpuSource, String> {
                 .map(|(_, value)| normalize_host(&value))
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| url_host.clone());
+            // The label never carries the user name: it is shown in the TUI
+            // and printed by `diag`, which users paste into bug reports.
             let label = match url.port() {
-                Some(port) => format!("ssh {destination}:{port}"),
-                None => format!("ssh {destination}"),
+                Some(port) => format!("ssh {url_host}:{port}"),
+                None => format!("ssh {url_host}"),
             };
             Ok(RemoteGpuSource {
                 key: trimmed.to_string(),
@@ -573,7 +576,7 @@ mod tests {
             }
         );
         assert_eq!(source.host, "192.168.178.89");
-        assert_eq!(source.label, "ssh chris@192.168.178.89");
+        assert_eq!(source.label, "ssh 192.168.178.89");
 
         let alias = parse_source("ssh://desktop:2222?host=192.168.178.89").unwrap();
         assert_eq!(
