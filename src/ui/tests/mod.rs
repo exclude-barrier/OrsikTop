@@ -274,7 +274,11 @@ fn capture_release_ui_fixture() {
         let at = now - Duration::from_secs(59 - i);
         let mut sample = llm.clone();
         let varied = ((i * 17) % 31) as f64;
-        sample.prompt_tps = Some(if i % 12 < 3 { 900.0 + varied * 16.0 } else { 0.0 });
+        sample.prompt_tps = Some(if i % 12 < 3 {
+            900.0 + varied * 16.0
+        } else {
+            0.0
+        });
         sample.generation_tps = Some(95.0 + varied * 0.7);
         state.record_llm_sample_at("remote", "remote", &sample, at);
         for remote in &mut host.gpus {
@@ -285,7 +289,9 @@ fn capture_release_ui_fixture() {
             at,
             value: 8.0 + varied,
         });
-        state.vram_history.push_back(TimedSample { at, value: 16.7 });
+        state
+            .vram_history
+            .push_back(TimedSample { at, value: 16.7 });
         state.cpu_history.push_back(TimedSample {
             at,
             value: 8.0 + varied,
