@@ -1575,7 +1575,6 @@ fn remote_gpu_table_shows_the_selected_hosts_gpus_or_its_error() {
     assert!(!text.contains("REMOTE GPUs"), "{text}");
 }
 
-
 #[test]
 fn remote_gpu_history_breaks_at_stale_deadline_before_recovery() {
     use crate::remote_gpu::{parse_source, RemoteGpuHost, RemoteGpuUpdate};
