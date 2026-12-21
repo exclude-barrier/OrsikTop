@@ -43,6 +43,8 @@ All notable changes to OrsikTop will be documented here.
 
 ### Verification
 
+- Linux CI: 749 Rust tests passed, 0 failed, 11 ignored; all 7 Python
+  release-script tests passed.
 - Real long-context inference, physical Windows NVIDIA telemetry and remote GPU
   sources still require live checks; fixture and build CI do not prove these.
 
