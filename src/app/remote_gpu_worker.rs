@@ -51,7 +51,9 @@ fn read_ssh_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> {
 
 fn read_probe_output(reader: impl Read) -> std::io::Result<String> {
     let mut bytes = Vec::new();
-    reader.take(MAX_EXPORTER_BYTES + 1).read_to_end(&mut bytes)?;
+    reader
+        .take(MAX_EXPORTER_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_EXPORTER_BYTES {
         return Err(std::io::Error::other("SSH output exceeds limit"));
     }
@@ -393,9 +395,7 @@ pub(crate) fn probe_source(
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) if out_reader.is_finished() && err_reader.is_finished() => break,
-                    Ok(_) if Instant::now() < deadline => {
-                        thread::sleep(Duration::from_millis(50))
-                    }
+                    Ok(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
                     _ => {
                         stop_child(&mut child);
                         return Err("ssh did not answer within 15 s".to_string());
