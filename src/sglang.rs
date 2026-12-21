@@ -87,7 +87,10 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
                 models.insert(name);
             }
         }
-        if sample.value < 0.0 {
+        // The same scheduler work can be reported by each tensor/pipeline
+        // peer. Apply the existing primary-rank policy to all its counters,
+        // gauges and timing histograms, not just KV and prefill.
+        if sample.value < 0.0 || !is_primary_parallel_rank(sample) {
             continue;
         }
         // Some SGLang releases expose computed live prefill tokens only as
@@ -95,7 +98,6 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         // source changes the series identity and resets the rate baseline.
         if sample.name == "sglang:realtime_tokens_total"
             && metric_label(sample, "mode").as_deref() == Some("prefill_compute")
-            && is_primary_parallel_rank(sample)
         {
             if let Some(series) = metric_series(sample) {
                 realtime_prefill_valid &= realtime_prefill.insert(series, sample.value).is_none();
@@ -161,9 +163,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             "sglang:cached_tokens_total" => "llamacpp:prompt_tokens_cached_total",
             "sglang:generation_tokens_total" => "llamacpp:tokens_predicted_total",
             "sglang:prefill_effective_tokens_total" => {
-                if metric_label(sample, "mode").as_deref() == Some("input")
-                    && is_primary_parallel_rank(sample)
-                {
+                if metric_label(sample, "mode").as_deref() == Some("input") {
                     if let Some(series) = metric_series(sample) {
                         prefill_valid &=
                             sglang.prefill_tokens.insert(series, sample.value).is_none();
@@ -360,6 +360,32 @@ mod tests {
         let batch = parse(&text).batch;
         assert_eq!(batch.kv_used_tokens, Some(70667.0));
         assert_eq!(batch.kv_capacity_tokens, Some(889856.0));
+    }
+
+    #[test]
+    fn scheduler_totals_and_decode_count_each_data_parallel_worker_once() {
+        let mut body = String::new();
+        for (dp, rate) in [(0, 100), (1, 200)] {
+            for rank in [RANK0, RANK1] {
+                body.push_str(&format!(
+                    "sglang:num_running_reqs{{{rank},dp_rank=\"{dp}\"}} 1\n\
+                     sglang:gen_throughput{{{rank},dp_rank=\"{dp}\"}} {rate}\n\
+                     sglang:generation_tokens_total{{{rank},dp_rank=\"{dp}\"}} 1000\n\
+                     sglang:inter_token_latency_seconds_sum{{{rank},dp_rank=\"{dp}\"}} 5\n"
+                ));
+            }
+        }
+        let mut samples = parse_prometheus(&body);
+        let metrics = normalize(&mut samples).unwrap();
+        assert_eq!(metrics.decode_tps, Some(300.0));
+        assert_eq!(metrics.batch.decode_tokens, Some(2000.0));
+        assert_eq!(metrics.batch.decode_seconds, Some(10.0));
+        assert!(samples.iter().any(|sample| {
+            sample.name == "llamacpp:requests_processing" && sample.value == 2.0
+        }));
+        assert!(samples.iter().any(|sample| {
+            sample.name == "llamacpp:tokens_predicted_total" && sample.value == 2000.0
+        }));
     }
 
     #[test]

@@ -73,20 +73,49 @@ pub(super) fn spawn_remote_gpu_workers(
         .filter_map(|source| {
             let refresh_ms = Arc::clone(&refresh_ms);
             let stop = Arc::clone(&stop);
-            let tx = tx.clone();
-            thread::Builder::new()
+            let worker_tx = tx.clone();
+            let key = source.key.clone();
+            let spawned = thread::Builder::new()
                 .name("remote-gpu".to_string())
                 .spawn(move || match source.kind.clone() {
-                    SourceKind::Ssh { destination, port } => {
-                        run_ssh(&source.key, &destination, port, &refresh_ms, &stop, &tx)
-                    }
+                    SourceKind::Ssh { destination, port } => run_ssh(
+                        &source.key,
+                        &destination,
+                        port,
+                        &refresh_ms,
+                        &stop,
+                        &worker_tx,
+                    ),
                     SourceKind::Exporter { url } => {
-                        run_exporter(&source.key, &url, &refresh_ms, &stop, &tx)
+                        run_exporter(&source.key, &url, &refresh_ms, &stop, &worker_tx)
                     }
-                })
-                .ok()
+                });
+            report_worker_spawn(spawned, key, &tx)
         })
         .collect()
+}
+
+/// A failed thread start cannot be retried by that worker. Publish its
+/// failure instead of leaving the corresponding host stuck at "connecting".
+fn report_worker_spawn(
+    spawned: std::io::Result<thread::JoinHandle<()>>,
+    key: String,
+    tx: &UpdateSender,
+) -> Option<thread::JoinHandle<()>> {
+    match spawned {
+        Ok(worker) => Some(worker),
+        Err(err) => {
+            let _ = publish(
+                tx,
+                RemoteGpuUpdate {
+                    key,
+                    gpus: Vec::new(),
+                    error: truncate(&format!("cannot start remote GPU worker: {err}")),
+                },
+            );
+            None
+        }
+    }
 }
 
 /// Sleep up to `duration`, waking early on `stop`. Returns true when stopped.
@@ -464,6 +493,21 @@ mod tests {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn failed_remote_worker_spawn_publishes_an_error() {
+        let (tx, rx) = crate::app::snapshot_channel(2);
+        let result = report_worker_spawn(
+            Err(std::io::Error::other("thread unavailable")),
+            "source-key".to_string(),
+            &tx,
+        );
+        assert!(result.is_none());
+        let (_, update) = rx.try_recv().unwrap();
+        assert_eq!(update.key, "source-key");
+        assert!(update.gpus.is_empty());
+        assert!(update.error.contains("thread unavailable"));
     }
 
     #[test]

@@ -200,6 +200,7 @@ fn real_worker_tags_samples_per_server_across_a_set_change() {
     let buffered_stale = LlmSample {
         server: key_a.clone(),
         generation: 0,
+        sampled_at: Instant::now(),
         stats: LlmStats {
             model: "model-A".to_string(),
             ..Default::default()
@@ -1259,4 +1260,33 @@ fn perf_baseline_soak_and_process_collection_benchmark() {
 
     assert!(process_count > 0, "host process table is non-empty");
     assert!(soak_frames > 0, "soak rendered at least one frame");
+}
+
+#[test]
+fn loop_error_still_stops_and_joins_all_workers() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicU64::new(0));
+    let spawn = || {
+        let stop = Arc::clone(&stop);
+        let finished = Arc::clone(&finished);
+        thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            finished.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let llm = spawn();
+    let fast = spawn();
+    let remote = spawn();
+    let result = crate::app::finish_workers(
+        Err(std::io::Error::other("terminal failure").into()),
+        &stop,
+        llm,
+        fast,
+        vec![remote],
+    );
+    assert_eq!(result.unwrap_err().to_string(), "terminal failure");
+    assert!(stop.load(Ordering::Relaxed));
+    assert_eq!(finished.load(Ordering::Relaxed), 3);
 }

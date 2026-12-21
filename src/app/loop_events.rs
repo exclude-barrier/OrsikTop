@@ -58,7 +58,7 @@ pub(super) fn pump_snapshots(
         let is_selected = next.server == selected;
         // Record for every server (background servers keep accumulating),
         // mirroring into the active view only for the selected server.
-        ui_state.record_llm_sample(&next.server, selected, &next.stats);
+        ui_state.record_llm_sample_at(&next.server, selected, &next.stats, next.sampled_at);
         registry.insert(next.server, next.stats.clone());
         if is_selected {
             snapshot.llm = next.stats;

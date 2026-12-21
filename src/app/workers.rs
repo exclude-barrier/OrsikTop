@@ -389,6 +389,7 @@ pub(super) fn spawn_llm_worker(
                         let _ = sample_tx.send(LlmSample {
                             server: key,
                             generation,
+                            sampled_at: Instant::now(),
                             stats,
                         });
                     });

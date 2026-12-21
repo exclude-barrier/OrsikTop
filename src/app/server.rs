@@ -196,6 +196,10 @@ pub(crate) fn sync_server_set(
             server_identity_tx,
         );
         snapshot.gpu_map = GpuMapping::None;
+        // A resync can be followed by a paint in the same loop iteration.
+        // Rebuild now so removed or restarted servers cannot remain visible.
+        snapshot.servers =
+            build_server_summaries(order, endpoints, registry, ui_state, Instant::now());
     }
 }
 
