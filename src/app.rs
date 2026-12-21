@@ -483,17 +483,16 @@ fn pump_remote_gpus(
             continue;
         }
         if let Some(host) = hosts.iter_mut().find(|host| host.key == update.key) {
+            ui_state.expire_remote_gpu(host, received, max_age_ms);
             host.apply(update, received);
-            ui_state.push_remote_gpu_sample(host);
+            ui_state.push_remote_gpu_sample(host, received);
             changed = true;
         }
     }
     // Several missed intervals, but never less than 5 s, before a held
     // reading is dropped as stale.
     for host in hosts.iter_mut() {
-        let was_live = host.is_live();
-        host.expire(now, max_age_ms);
-        changed |= was_live != host.is_live();
+        changed |= ui_state.expire_remote_gpu(host, now, max_age_ms);
     }
     changed
 }

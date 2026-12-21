@@ -1558,7 +1558,7 @@ fn remote_gpu_table_shows_the_selected_hosts_gpus_or_its_error() {
         },
         std::time::Instant::now(),
     );
-    state.push_remote_gpu_sample(&host);
+    state.push_remote_gpu_sample(&host, std::time::Instant::now());
     state.set_remote_gpu(Some(host));
     let text = render_dashboard(150, 50, 1000, &LlmStats::default(), &mut state);
     assert!(
@@ -1573,4 +1573,41 @@ fn remote_gpu_table_shows_the_selected_hosts_gpus_or_its_error() {
     state.set_remote_gpu(None);
     let text = render_dashboard(150, 50, 1000, &LlmStats::default(), &mut state);
     assert!(!text.contains("REMOTE GPUs"), "{text}");
+}
+
+
+#[test]
+fn remote_gpu_history_breaks_at_stale_deadline_before_recovery() {
+    use crate::remote_gpu::{parse_source, RemoteGpuHost, RemoteGpuUpdate};
+    use std::time::{Duration, Instant};
+
+    let source = parse_source("ssh://host").unwrap();
+    let mut host = RemoteGpuHost::new(&source);
+    let mut state = UiState::default();
+    let start = Instant::now() - Duration::from_secs(10);
+    let update = || RemoteGpuUpdate {
+        key: source.key.clone(),
+        gpus: vec![GpuStats {
+            available: true,
+            utilization: Some(50.0),
+            device: DeviceId::new(None, Some("GPU-1".to_string())),
+            ..GpuStats::default()
+        }],
+        error: String::new(),
+    };
+    host.apply(update(), start);
+    state.push_remote_gpu_sample(&host, start);
+    let key = crate::ui::state_shell::remote_history_key(&source.key, &host.gpus[0]);
+    let recovery = start + Duration::from_secs(10);
+    assert!(state.expire_remote_gpu(&mut host, recovery, 5000));
+    assert!(!state.expire_remote_gpu(&mut host, recovery, 5000));
+    host.apply(update(), recovery);
+    state.push_remote_gpu_sample(&host, recovery);
+
+    let history = &state.remote_gpu_history[&key];
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].value, 50.0);
+    assert!(history[1].value.is_nan());
+    assert_eq!(history[1].at, start + Duration::from_secs(5));
+    assert_eq!(history[2].value, 50.0);
 }
