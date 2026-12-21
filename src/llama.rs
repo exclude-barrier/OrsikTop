@@ -7,7 +7,7 @@ use serde_json::Value;
 mod http;
 mod metrics;
 mod monitor;
-mod prometheus;
+pub(crate) mod prometheus;
 mod props;
 mod slots;
 mod speculative;

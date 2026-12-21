@@ -36,6 +36,7 @@ use crate::system::RealSys;
 mod channels;
 mod loop_events;
 mod process;
+mod remote_gpu_worker;
 mod server;
 mod workers;
 
@@ -43,6 +44,7 @@ pub(crate) use channels::snapshot_channel;
 use channels::{drain_try_recv, join_bounded, try_send_snapshot};
 pub(crate) use channels::{SnapshotReceiver, SnapshotSender};
 use loop_events::{apply_server_selection, handle_key_event, handle_mouse_event, pump_snapshots};
+pub(crate) use remote_gpu_worker::probe_source as probe_remote_gpu_source;
 #[cfg(test)]
 use workers::next_cycle_target;
 #[cfg(test)]
@@ -148,6 +150,7 @@ impl RedrawScheduler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     server: &str,
@@ -163,6 +166,9 @@ pub fn run(
     servers: crate::ServerList,
     // Stable key of the server selected at startup.
     default_selected: String,
+    // Remote GPU sources for this run (saved plus `--gpu-source`), already
+    // validated by `main`.
+    gpu_sources: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Endpoint, local server identity and origin are tracked together but
     // compared independently: a stable URL can still get a new identity, and
@@ -194,6 +200,19 @@ pub fn run(
         mpsc::channel::<(u64, Option<LocalServerIdentity>)>();
     let mut llm_generation: u64 = 0;
     let mut mapping_generation: u64 = 0;
+
+    // Remote GPU sources: GPU telemetry of other inference hosts. Invalid
+    // entries were rejected before the TUI started (`main`).
+    let remote_sources: Vec<crate::remote_gpu::RemoteGpuSource> = gpu_sources
+        .iter()
+        .filter_map(|raw| crate::remote_gpu::parse_source(raw).ok())
+        .collect();
+    let mut remote_hosts: Vec<crate::remote_gpu::RemoteGpuHost> = remote_sources
+        .iter()
+        .map(crate::remote_gpu::RemoteGpuHost::new)
+        .collect();
+    let (remote_tx, remote_rx) =
+        snapshot_channel::<(Instant, crate::remote_gpu::RemoteGpuUpdate)>(64);
 
     // Multi-server registry: the full endpoint set to monitor, keyed by stable
     // identity, in a deterministic display order. `resolved` describes the
@@ -239,6 +258,13 @@ pub fn run(
         server_rx,
     );
 
+    let remote_workers = remote_gpu_worker::spawn_remote_gpu_workers(
+        &remote_sources,
+        Arc::clone(&refresh_shared),
+        Arc::clone(&stop),
+        remote_tx,
+    );
+
     let mut snapshot = DashboardSnapshot::default();
     let mut ui_state = UiState::default();
     let mut last_server_resync = Instant::now();
@@ -260,6 +286,9 @@ pub fn run(
             &mut ui_state,
             &mut scheduler,
         )?;
+        if pump_remote_gpus(&remote_rx, &mut remote_hosts, &mut ui_state, refresh_ms) {
+            scheduler.mark_dirty();
+        }
 
         // A pinned server that came back online is no longer a deliberate
         // offline pick; a later outage may fail over again.
@@ -324,6 +353,11 @@ pub fn run(
 
         if scheduler.should_paint(Instant::now()) {
             let endpoint = endpoints.get(&selected).unwrap_or(&resolved.endpoint);
+            // The GPU box behind every server, and the remote GPUs of the
+            // selected server's host for the REMOTE GPUs table.
+            ui_state.set_remote_gpu(crate::remote_gpu::host_for(endpoint, &remote_hosts).cloned());
+            let local_gpus = ui_state.local_gpu_rows(&snapshot.gpu);
+            crate::remote_gpu::annotate_servers(&mut snapshot.servers, &remote_hosts, &local_gpus);
             let auto = if endpoint == &resolved.endpoint {
                 resolved.auto
             } else {
@@ -408,6 +442,11 @@ pub fn run(
     // never hold the process open indefinitely (the OS reclaims it on exit).
     let llm_join = join_bounded(llm_worker, "LLM monitoring", Duration::from_secs(5));
     let fast_join = join_bounded(fast_worker, "fast monitoring", Duration::from_secs(5));
+    // Remote GPU workers stop within ~100 ms (an SSH child is killed); a
+    // wedged one is only reported, never allowed to fail the shutdown.
+    for worker in remote_workers {
+        let _ = join_bounded(worker, "remote GPU", Duration::from_secs(2));
+    }
     llm_join.and(fast_join)?;
     Ok(())
 }
@@ -423,6 +462,40 @@ fn change_refresh(refresh_ms: &mut u64, increase: bool, shared: &AtomicU64) {
             .max(MIN_REFRESH_MS)
     };
     shared.store(*refresh_ms, Ordering::Relaxed);
+}
+
+/// Apply pending remote GPU updates and expire silent sources. Returns true
+/// when anything visible changed.
+fn pump_remote_gpus(
+    rx: &SnapshotReceiver<(Instant, crate::remote_gpu::RemoteGpuUpdate)>,
+    hosts: &mut [crate::remote_gpu::RemoteGpuHost],
+    ui_state: &mut UiState,
+    refresh_ms: u64,
+) -> bool {
+    let now = Instant::now();
+    let mut changed = false;
+    let max_age_ms = refresh_ms.saturating_mul(5).max(5_000);
+    for _ in 0..64 {
+        let Ok((received, update)) = rx.try_recv() else {
+            break;
+        };
+        if now.saturating_duration_since(received).as_millis() > u128::from(max_age_ms) {
+            continue;
+        }
+        if let Some(host) = hosts.iter_mut().find(|host| host.key == update.key) {
+            host.apply(update, received);
+            ui_state.push_remote_gpu_sample(host);
+            changed = true;
+        }
+    }
+    // Several missed intervals, but never less than 5 s, before a held
+    // reading is dropped as stale.
+    for host in hosts.iter_mut() {
+        let was_live = host.is_live();
+        host.expire(now, max_age_ms);
+        changed |= was_live != host.is_live();
+    }
+    changed
 }
 
 /// One LLM sample tagged with the session generation it was produced for.

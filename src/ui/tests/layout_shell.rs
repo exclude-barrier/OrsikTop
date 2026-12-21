@@ -1480,3 +1480,97 @@ fn many_threads_wrap_the_strip_instead_of_leaving_the_panel() {
     assert_eq!(cells, 64, "{text:?}");
     assert!(text.last().unwrap().contains("busiest"), "{text:?}");
 }
+
+#[test]
+fn server_strip_shows_host_vram_for_live_servers() {
+    use crate::domain::{ActivityPhase, HostGpuLoad};
+    use crate::ui::draw::server_strip_line;
+    use crate::ui::tests::summary;
+    let mut busy = summary("qwen", true, true, 1, 4);
+    busy.phase = Some(ActivityPhase::Generating);
+    busy.generation_tps = Some(89.0);
+    busy.host_gpu = Some(HostGpuLoad {
+        vram_used_mib: 21_504.0,
+        vram_total_mib: 24_576.0,
+        utilization: Some(97.0),
+        gpu_count: 1,
+        remote: true,
+    });
+    let idle = summary("gemma", true, true, 0, 1);
+    let servers = vec![busy, idle];
+    let text: String = server_strip_line(&servers, "qwen", 0, 160)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(text.contains("1 qwen 89.0 t/s 21/24G"), "{text}");
+    // A server without a GPU source shows no VRAM.
+    assert!(text.contains("2 gemma — │"), "{text}");
+    let narrow: String = server_strip_line(&servers, "qwen", 0, 50)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(narrow.chars().count() <= 50, "{narrow}");
+}
+
+#[test]
+fn remote_gpu_table_shows_the_selected_hosts_gpus_or_its_error() {
+    use crate::remote_gpu::{parse_source, RemoteGpuHost, RemoteGpuUpdate};
+    let source = parse_source("ssh://chris@192.168.178.89").unwrap();
+    let mut host = RemoteGpuHost::new(&source);
+    let mut state = UiState::default();
+
+    // Failing source: one row with the error.
+    host.apply(
+        RemoteGpuUpdate {
+            key: source.key.clone(),
+            gpus: Vec::new(),
+            error: "Permission denied (publickey).".to_string(),
+        },
+        std::time::Instant::now(),
+    );
+    state.set_remote_gpu(Some(host.clone()));
+    let text = render_dashboard(150, 50, 1000, &LlmStats::default(), &mut state);
+    assert!(text.contains("REMOTE GPUs · 192.168.178.89"), "{text}");
+    assert!(text.contains("via ssh"), "{text}");
+    assert!(text.contains("Permission denied (publickey)."), "{text}");
+
+    // Live source: one row per GPU with VRAM.
+    let gpu = |index: u32, used: f64| GpuStats {
+        available: true,
+        index,
+        name: "NVIDIA GeForce RTX 4090".to_string(),
+        utilization: Some(97.0),
+        memory_used_mib: Some(used),
+        memory_total_mib: Some(24_576.0),
+        power_w: Some(335.0),
+        power_limit_w: Some(450.0),
+        temperature_c: Some(66.0),
+        device: crate::domain::DeviceId::new(None, Some(format!("GPU-{index}"))),
+        ..GpuStats::default()
+    };
+    host.apply(
+        RemoteGpuUpdate {
+            key: source.key.clone(),
+            gpus: vec![gpu(0, 21_504.0), gpu(1, 2_048.0)],
+            error: String::new(),
+        },
+        std::time::Instant::now(),
+    );
+    state.push_remote_gpu_sample(&host);
+    state.set_remote_gpu(Some(host));
+    let text = render_dashboard(150, 50, 1000, &LlmStats::default(), &mut state);
+    assert!(
+        text.contains("REMOTE GPUs · 192.168.178.89 · 2 GPUs"),
+        "{text}"
+    );
+    assert!(text.contains("21.0/24.0 GiB"), "{text}");
+    assert!(text.contains("2.0/24.0 GiB"), "{text}");
+    assert!(text.contains("NVIDIA RTX 4090"), "{text}");
+
+    // No source for the selected server: no panel.
+    state.set_remote_gpu(None);
+    let text = render_dashboard(150, 50, 1000, &LlmStats::default(), &mut state);
+    assert!(!text.contains("REMOTE GPUs"), "{text}");
+}

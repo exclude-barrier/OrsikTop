@@ -14,6 +14,7 @@ mod gpu_map;
 mod llama;
 mod providers;
 mod redact;
+mod remote_gpu;
 mod server_editor;
 mod sglang;
 mod strata;
@@ -113,6 +114,15 @@ struct Args {
     /// invocation fail. `--gpu` simply takes precedence below.
     #[arg(long, env = "ORSIKTOP_GPU_INDEX")]
     gpu_index: Option<u32>,
+
+    /// GPU telemetry of a remote inference host, for this run: an SSH login
+    /// that runs `nvidia-smi` (`ssh://user@host`, key authentication) or a
+    /// Prometheus GPU exporter (`http://host:9400`, DCGM or
+    /// nvidia_gpu_exporter). Repeatable; used with `gpu_sources` from the
+    /// config, never saved. Matched to servers by host; `ssh://alias?host=<address>`
+    /// names the server host when the SSH name differs.
+    #[arg(long = "gpu-source", value_name = "SOURCE")]
+    gpu_sources: Vec<String>,
 }
 
 struct TerminalGuard;
@@ -154,13 +164,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings.gpu_selector = GpuSelector::Index(gpu_index);
     }
     settings = settings.sanitized();
+    // Remote GPU sources for this run: the saved ones plus `--gpu-source`.
+    // The CLI ones stay out of `settings`, so saving the Settings dialog
+    // never persists a one-off source.
+    let mut gpu_sources = settings.gpu_sources.clone();
+    for source in &args.gpu_sources {
+        let source = source.trim();
+        if !source.is_empty() && !gpu_sources.iter().any(|known| known == source) {
+            gpu_sources.push(source.to_string());
+        }
+    }
 
     if let Some(command) = args.command.as_ref() {
         return match command {
             Commands::Update => run_updater(),
             Commands::Uninstall { purge } => run_uninstall(*purge),
-            Commands::Diag { servers } => diagnostics::run(&settings, *servers),
+            Commands::Diag { servers } => diagnostics::run(&settings, *servers, &gpu_sources),
         };
+    }
+
+    // A mistyped source would otherwise silently show nothing inside the TUI.
+    // Checked only here: `update`/`uninstall` must work with a broken config,
+    // and `diag` reports invalid sources itself.
+    for raw in &gpu_sources {
+        if let Err(err) = remote_gpu::parse_source(raw) {
+            return Err(format!("invalid GPU source: {err}").into());
+        }
     }
 
     let resolved = resolve_monitor_target(&settings);
@@ -187,6 +216,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolved.auto,
         server_list,
         default_selected,
+        &gpu_sources,
     )
 }
 

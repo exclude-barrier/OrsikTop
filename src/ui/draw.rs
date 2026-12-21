@@ -9,7 +9,9 @@ use ratatui::{
     Frame,
 };
 
-use super::gpu_table::{draw_gpu_table, gpu_table_height};
+use super::gpu_table::{
+    draw_gpu_table, draw_remote_gpu_table, gpu_table_height, remote_gpu_table_height,
+};
 use super::llm::llm_link_age_text;
 use super::widgets::{compact_rate, panel_block};
 use super::{
@@ -109,13 +111,20 @@ pub fn draw(
     // Mockup A at every width: GPU on top, LLM INFERENCE beside SYSTEM,
     // HISTORY beside PROCESSES.
     let table_height = gpu_table_height(state.gpu_fleet.len());
+    let remote_height = remote_gpu_table_height(state.remote_gpu());
     let middle_height = llm_height.max(system_height);
     let gpu_height = GPU_PANEL_HEIGHT;
     let header_height = header_rows(servers);
     let history_required = header_height + gpu_height + middle_height + 5 + BAR_ROWS;
     let show_history = area.height >= history_required;
-    // The GPU table only takes rows the history pane can spare.
-    let table_height = if area.height >= history_required + table_height {
+    // The GPU tables only take rows the history pane can spare. The selected
+    // server's remote GPUs come first: they describe the box doing the work.
+    let remote_height = if area.height >= history_required + remote_height {
+        remote_height
+    } else {
+        0
+    };
+    let table_height = if area.height >= history_required + remote_height + table_height {
         table_height
     } else {
         0
@@ -126,6 +135,7 @@ pub fn draw(
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_height),
+                Constraint::Length(remote_height),
                 Constraint::Length(table_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
@@ -138,6 +148,7 @@ pub fn draw(
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_height),
+                Constraint::Length(remote_height),
                 Constraint::Length(table_height),
                 Constraint::Length(gpu_height),
                 Constraint::Length(middle_height),
@@ -159,14 +170,19 @@ pub fn draw(
         selected_server,
         overflow.len(),
     );
-    draw_fleet_table(frame, rows[1], gpu, gpu_map, state);
-    draw_gpu(frame, rows[2], gpu, gpu_map, Some(&state.gpu_history));
-    draw_llm_and_system(frame, rows[3], system, llm, state, gpu_map);
+    if rows[1].height > 0 {
+        if let Some(remote) = state.remote_gpu() {
+            draw_remote_gpu_table(frame, rows[1], remote, state);
+        }
+    }
+    draw_fleet_table(frame, rows[2], gpu, gpu_map, state);
+    draw_gpu(frame, rows[3], gpu, gpu_map, Some(&state.gpu_history));
+    draw_llm_and_system(frame, rows[4], system, llm, state, gpu_map);
 
     if show_history {
-        draw_bottom(frame, rows[4], state, &system.processes);
+        draw_bottom(frame, rows[5], state, &system.processes);
     }
-    draw_footer(frame, rows[5], llm, gpu, state);
+    draw_footer(frame, rows[6], llm, gpu, state);
 
     draw_overlays(frame, area, servers, selected_server, overflow, state);
 }
@@ -661,6 +677,11 @@ pub(super) fn server_strip_line(
     for (position, &(index, server)) in shown.iter().enumerate() {
         let (dot, state, color) = server_chip_state(server);
         let label = fit_cell(&server.label, 22);
+        // VRAM of the box the server runs on, when a GPU source covers it.
+        let vram = server
+            .host_gpu
+            .filter(|_| !is_offline(server))
+            .map(|load| crate::remote_gpu::vram_text(&load));
         let chip_width = 1
             + 1
             + 1
@@ -669,7 +690,8 @@ pub(super) fn server_strip_line(
             + label.chars().count()
             + 1
             + state.chars().count()
-            + 2;
+            + 2
+            + vram.as_ref().map_or(0, |text| text.chars().count() + 1);
         let remaining = shown.len() - position;
         let reserve = remaining > 1 || collapsed > 0;
         if used + chip_width + if reserve { tail_reserve } else { 0 } > width {
@@ -702,6 +724,9 @@ pub(super) fn server_strip_line(
         };
         spans.push(Span::styled(label, label_style));
         spans.push(Span::styled(format!(" {state} "), bg.fg(color)));
+        if let Some(vram) = vram {
+            spans.push(Span::styled(format!("{vram} "), bg.fg(MUTED)));
+        }
         spans.push(Span::styled("│", Style::default().fg(BORDER)));
         used += chip_width;
     }

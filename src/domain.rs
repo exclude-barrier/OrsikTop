@@ -980,6 +980,22 @@ pub struct ServerSummary {
     /// The context pair is a batching server's KV-pool occupancy (`KV`).
     pub context_is_kv_pool: bool,
     pub generation_tps: Option<f64>,
+    /// GPU load of the box the server runs on: this machine's GPUs for a
+    /// local server, a remote GPU source for a remote one. `None` when
+    /// unknown (a remote host without a configured source).
+    pub host_gpu: Option<HostGpuLoad>,
+}
+
+/// Aggregate GPU load of the box a server runs on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HostGpuLoad {
+    pub vram_used_mib: f64,
+    pub vram_total_mib: f64,
+    /// Highest utilization across the host's GPUs.
+    pub utilization: Option<f64>,
+    pub gpu_count: usize,
+    /// The reading came from a remote GPU source.
+    pub remote: bool,
 }
 
 /// Latest coherent snapshot held by the app and rendered by the UI.

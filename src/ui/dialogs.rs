@@ -407,6 +407,14 @@ pub(super) fn draw_server_selector(
             ));
             used += 13;
         }
+        // VRAM of the server's box (local GPUs or a remote GPU source).
+        if let Some(load) = server.host_gpu {
+            let cell = format!("VRAM {:<9} ", crate::remote_gpu::vram_text(&load));
+            if used + cell.chars().count() <= inner_width {
+                used += cell.chars().count();
+                detail.push(Span::styled(cell, Style::default().fg(MUTED)));
+            }
+        }
         if used + 1 + sample.chars().count() <= inner_width {
             detail.push(Span::styled(
                 format!(" {sample}"),

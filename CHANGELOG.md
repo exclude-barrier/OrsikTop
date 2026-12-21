@@ -6,10 +6,15 @@ All notable changes to OrsikTop will be documented here.
 
 ### Added
 
+- **Remote GPUs.** A remote GPU source (`gpu_sources=` in the config, `--gpu-source` for one run) reads the GPUs of another inference host without installing anything that keeps running there: `ssh://user@host` streams `nvidia-smi` over the user's SSH keys (`BatchMode`, reconnect with back-off), an `http(s)://` URL reads an NVIDIA DCGM exporter or `nvidia_gpu_exporter`. Sources match servers by host (`?host=` for SSH aliases).
+- **VRAM per server.** The server strip and the selector show the VRAM of each server's box: this machine's GPUs for local servers, the remote source for remote ones.
+- **REMOTE GPUs table.** Selecting a remote server with a source adds a table of that host's GPUs (utilization, VRAM, power, temperature, trend) above the GPU panels; a failing source shows its error there.
+- `orsiktop diag` samples each remote GPU source once.
 - Show verified live rate sources separately from request means and lifetime averages; add opt-in real-server long-context checks.
 
 ### Fixed
 
+- Remote GPU: bound SSH output and update queues, reconnect on silent or closed streams, sanitize external display text and reject implausible GPU readings.
 - Strata: preserve measured slot prefill rates; label the active request's prefill mean separately, honor the server-reported phase, and reject negative or incorrectly scoped counters.
 - llama.cpp: retain the prompt chunk baseline when decode counters are absent; reset slot baselines when the backend or Strata session changes.
 - SGLang: support the explicit realtime computed-token counter as a prefill fallback and reject mismatched KV pool rank sets.

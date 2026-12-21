@@ -51,7 +51,48 @@ At most **16 servers** are polled. Extra configured endpoints stay in the saved 
 
 Endpoint identity is normalized: a trailing slash, host case or default port does not create another server. `localhost` and `127.0.0.1` remain distinct. Credentials do not create a separate endpoint identity.
 
-For a local server, process identity plus NVML compute-process or DRM render-node evidence can establish its GPU association. The association follows the selected server. A remote or unverifiable server shows `GPU —`; this means unknown, not CPU-only or 0% utilization. Local device utilization is not presented as a remote server's GPU usage.
+For a local server, process identity plus NVML compute-process or DRM render-node evidence can establish its GPU association. The association follows the selected server. A remote or unverifiable server shows `GPU —`; this means unknown, not CPU-only or 0% utilization. Local device utilization is not presented as a remote server's GPU usage. A [remote GPU source](#remote-gpus) shows a remote box's GPUs.
+
+## Remote GPUs
+
+OrsikTop's own GPU panels describe the machine it runs on. For a server on another box, a **remote GPU source** adds that box's GPUs without installing a daemon or agent there:
+
+| Source | Form | What it needs on the remote host |
+| --- | --- | --- |
+| SSH | `ssh://user@host`, `ssh://user@host:2222` | An SSH server, key authentication for your user, and `nvidia-smi` in `PATH` (Linux or Windows with the NVIDIA driver) |
+| Exporter | `http://host:9400`, `https://host/gpu/metrics` | A running Prometheus GPU exporter: NVIDIA DCGM exporter (`DCGM_FI_DEV_*`) or `nvidia_gpu_exporter` (`nvidia_smi_*`). A bare host URL reads `/metrics` |
+
+An SSH source keeps one `ssh … nvidia-smi --query-gpu=… -lms <refresh>` session open; `nvidia-smi` runs only while OrsikTop is connected and ends with the connection. OrsikTop runs `ssh` with `BatchMode=yes`, so it never asks for a password or a host-key confirmation; a missing key shows the SSH error instead. Connect once interactively (`ssh user@host`) so the host key is in your `known_hosts`; until then the source reports `Host key verification failed`. Your own SSH config (aliases, ports, identity files) applies. A dropped connection is retried with a back-off of 2 to 30 seconds. An exporter source is polled at the refresh interval.
+
+A source covers every monitored server on the same host (URL host, case-insensitive). When the SSH name differs from the server address, for example an SSH config alias, name the server host with `?host=`: `ssh://desktop?host=192.168.178.89`.
+
+With a source configured:
+
+- The server strip and the selector show the box's VRAM next to each server (`21/24G`). Local servers (`localhost`, `127.0.0.1`, `::1`) show this machine's GPUs. This is the box's total, not the share of one server process.
+- Selecting a remote server adds a **REMOTE GPUs · host** table above the GPU panels: utilization, VRAM, power, temperature and a trend per remote GPU. A failing source keeps one row with its error (`Permission denied (publickey)`, `Connection refused`, `no GPU metrics`).
+- A reading older than five refresh intervals (at least 5 s) is dropped instead of shown as live.
+
+Add sources in the configuration file (`gpu_sources=`) or for one run with `--gpu-source`; a `--gpu-source` is never saved to the config. `orsiktop diag` samples each source once and prints the result, which is the quickest way to check an SSH setup:
+
+```bash
+orsiktop --gpu-source ssh://chris@192.168.178.89 diag
+```
+
+Remote streams reconnect if no complete GPU sample arrives for at least 15 seconds
+(or five refresh intervals, whichever is longer). Output and queued samples
+are bounded. Implausible measurements and incomplete remote VRAM totals are
+shown as unavailable instead of being substituted with zeroes.
+
+To verify a real remote GPU host from a source checkout, first ensure your SSH
+key or exporter works, then run the opt-in integration test:
+
+```bash
+ORSIKTOP_LIVE_GPU_SOURCE=ssh://user@host cargo test --locked live_remote_gpu_source -- --ignored --nocapture
+```
+
+Repeat with your exporter URL when applicable. This requires actual hardware
+and is not part of the ordinary fixture-based CI. Use trusted sources and keep
+saved exporter credentials private.
 
 ## Settings
 
@@ -96,6 +137,7 @@ refresh_ms=1000
 process_refresh_ms=1000
 offline_grace_ms=2500
 auto_discovery=true
+gpu_sources=["ssh://chris@192.168.1.20"]
 ```
 
 `server` is the primary configured endpoint; `servers` is a JSON array of additional endpoint strings. Saves use JSON so commas in URL paths, passwords or query values survive a restart. Legacy comma-separated lists are still read, but cannot represent a URL containing an unescaped comma. Remove the example additional endpoints if you do not intend to monitor them. GPU selectors use the same syntax as `--gpu` below. Older OrsikTop versions do not understand the new JSON list format.
@@ -109,6 +151,7 @@ auto_discovery=true
 | `process_refresh_ms` | 1000 ms | 100–60,000 ms |
 | `offline_grace_ms` | 2500 ms | 0–60,000 ms; 0 disables holding the last good LLM sample |
 | `auto_discovery` | `true` | Local llama.cpp discovery |
+| `gpu_sources` | empty | JSON array of remote GPU sources (see [Remote GPUs](#remote-gpus)); not editable in the Settings dialog, kept on save. An invalid entry stops startup with an error |
 
 Unknown keys are ignored. Repeated scalar keys use the last parsed value; repeated `servers=` lines accumulate endpoints, which are then de-duplicated. Legacy `gpu_index=` is accepted when `gpu=` is absent. A legacy `server=` configuration without an explicit `auto_discovery` key selects manual mode. Bounds are applied when settings are loaded or changed.
 
@@ -127,6 +170,7 @@ Options below override saved settings for the current run. CLI values take prece
 | `-i, --interval-ms MS` | `ORSIKTOP_INTERVAL_MS` | Main refresh interval in milliseconds |
 | `--gpu SELECTOR` | `ORSIKTOP_GPU` | GPU by PCI BDF, NVIDIA UUID, NVIDIA MIG UUID or numeric index |
 | `--gpu-index N` | `ORSIKTOP_GPU_INDEX` | Legacy index; `--gpu` / `ORSIKTOP_GPU` takes precedence |
+| `--gpu-source SOURCE` | — | Remote GPU source for this run (repeatable), added to `gpu_sources` |
 
 A numeric GPU selector is the n-th NVIDIA device on a machine with NVIDIA GPUs, or the n-th device overall on NVIDIA-less machines. Prefer PCI BDF identity for mixed-vendor setups. An unavailable explicit GPU selection does not silently fall back to another device.
 
@@ -141,6 +185,7 @@ orsiktop --gpu 0000:41:00.0
 | `orsiktop update` | Update a standalone installation through its companion updater |
 | `orsiktop diag` | Print a read-only diagnostics summary for bug reports |
 | `orsiktop diag --servers` | Probe each monitored endpoint once and list over-limit entries without probing them |
+| `orsiktop diag` (with `gpu_sources`) | Also samples each remote GPU source once |
 | `orsiktop uninstall` | Remove standalone binaries, keeping configuration |
 | `orsiktop uninstall --purge` | Also delete the configuration directory |
 

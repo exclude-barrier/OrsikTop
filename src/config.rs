@@ -15,6 +15,7 @@ const REFRESH_MS_KEY: &str = "refresh_ms";
 const PROCESS_REFRESH_MS_KEY: &str = "process_refresh_ms";
 const OFFLINE_GRACE_MS_KEY: &str = "offline_grace_ms";
 const AUTO_DISCOVERY_KEY: &str = "auto_discovery";
+const GPU_SOURCES_KEY: &str = "gpu_sources";
 
 pub const DEFAULT_REFRESH_MS: u64 = 1_000;
 pub const DEFAULT_PROCESS_REFRESH_MS: u64 = 1_000;
@@ -42,6 +43,9 @@ pub struct AppConfig {
     pub process_refresh_ms: u64,
     pub offline_grace_ms: u64,
     pub auto_discovery: bool,
+    /// Remote GPU sources (`gpu_sources=`, JSON array): `ssh://user@host` or
+    /// a Prometheus GPU exporter URL. See [`crate::remote_gpu`].
+    pub gpu_sources: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -54,6 +58,7 @@ impl Default for AppConfig {
             process_refresh_ms: DEFAULT_PROCESS_REFRESH_MS,
             offline_grace_ms: DEFAULT_OFFLINE_GRACE_MS,
             auto_discovery: true,
+            gpu_sources: Vec::new(),
         }
     }
 }
@@ -75,6 +80,14 @@ impl AppConfig {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .filter(|value| seen.insert(server_key(value)))
+            .collect();
+        let mut seen_sources = std::collections::HashSet::new();
+        self.gpu_sources = self
+            .gpu_sources
+            .drain(..)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .filter(|value| seen_sources.insert(value.clone()))
             .collect();
         self.refresh_ms = self.refresh_ms.clamp(MIN_REFRESH_MS, MAX_REFRESH_MS);
         self.process_refresh_ms = self
@@ -308,6 +321,12 @@ fn render_config(config: &AppConfig) -> String {
             serde_json::json!(config.servers)
         ));
     }
+    if !config.gpu_sources.is_empty() {
+        lines.push(format!(
+            "{GPU_SOURCES_KEY}={}",
+            serde_json::json!(config.gpu_sources)
+        ));
+    }
     let selector = config.gpu_selector.as_string();
     if !selector.is_empty() {
         lines.push(format!("{GPU_KEY}={selector}"));
@@ -385,6 +404,11 @@ fn parse_config(text: &str) -> AppConfig {
                             .map(|entry| entry.trim().to_string())
                             .filter(|entry| !entry.is_empty()),
                     );
+                }
+            }
+            GPU_SOURCES_KEY => {
+                if let Ok(sources) = serde_json::from_str::<Vec<String>>(value) {
+                    config.gpu_sources.extend(sources);
                 }
             }
             GPU_KEY => {
@@ -608,6 +632,36 @@ mod tests {
                 "http://json:3/?route=a,b"
             ]
         );
+    }
+
+    #[test]
+    fn gpu_sources_round_trip_as_json_and_are_deduplicated() {
+        let config = AppConfig {
+            gpu_sources: vec![
+                " ssh://chris@192.168.178.89 ".to_string(),
+                "http://box:9400/metrics?token=a,b".to_string(),
+                "ssh://chris@192.168.178.89".to_string(),
+                "".to_string(),
+            ],
+            ..AppConfig::default()
+        };
+        let text = render_config(&config);
+        assert!(text.contains(
+            "gpu_sources=[\"ssh://chris@192.168.178.89\",\"http://box:9400/metrics?token=a,b\"]"
+        ));
+        let parsed = parse_config(&text).sanitized();
+        assert_eq!(
+            parsed.gpu_sources,
+            [
+                "ssh://chris@192.168.178.89",
+                "http://box:9400/metrics?token=a,b"
+            ]
+        );
+        // No key, no sources; a malformed array is ignored.
+        assert!(!render_config(&AppConfig::default()).contains("gpu_sources"));
+        assert!(parse_config("gpu_sources=ssh://a,ssh://b\n")
+            .gpu_sources
+            .is_empty());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use super::history::trend_lines_scaled;
 use super::widgets::{fine_bar_spans, fit_cell, label_span, panel_block, percent};
 use super::{UiState, CYAN, GPU_ACCENT, MUTED, PROCESS_SELECTED_BG, WHITE, YELLOW};
 use crate::domain::{GpuMapping, GpuSelector, GpuStats};
+use crate::remote_gpu::RemoteGpuHost;
 
 /// Most GPU rows drawn; larger fleets show the first ones and say so.
 pub(super) const MAX_TABLE_ROWS: usize = 8;
@@ -318,4 +319,103 @@ pub(super) fn draw_gpu_table(
         }
     }
     hits
+}
+
+/// Rows the REMOTE GPUs panel needs (borders included), or 0 when the
+/// selected server has no remote GPU source. A failed source keeps one row
+/// for its error, so a broken SSH login is visible instead of silent.
+pub(super) fn remote_gpu_table_height(remote: Option<&RemoteGpuHost>) -> u16 {
+    match remote {
+        Some(host) => host.gpus.len().clamp(1, MAX_TABLE_ROWS) as u16 + 2,
+        None => 0,
+    }
+}
+
+/// Draw the GPUs of the selected server's remote host, read from its GPU
+/// source. Same row layout as the local table; rows are not clickable (the
+/// detail panel stays on this machine's GPU).
+pub(super) fn draw_remote_gpu_table(
+    frame: &mut Frame,
+    area: Rect,
+    remote: &RemoteGpuHost,
+    state: &UiState,
+) {
+    let shown = remote.gpus.len().min(MAX_TABLE_ROWS);
+    let count = if remote.gpus.is_empty() {
+        String::new()
+    } else if shown < remote.gpus.len() {
+        format!("· {} GPUs, {shown} shown ", remote.gpus.len())
+    } else {
+        format!(
+            "· {} GPU{} ",
+            remote.gpus.len(),
+            if shown == 1 { "" } else { "s" }
+        )
+    };
+    let title = vec![
+        Span::styled(" REMOTE GPUs ", Style::default().fg(GPU_ACCENT)),
+        Span::styled(
+            format!("· {} {count}", fit_cell(&remote.host, 40)),
+            Style::default().fg(WHITE).remove_modifier(Modifier::BOLD),
+        ),
+    ];
+    let block = panel_block(Line::from(title), GPU_ACCENT).title(
+        Line::from(Span::styled(
+            format!(" via {} ", remote.via),
+            Style::default().fg(MUTED).remove_modifier(Modifier::BOLD),
+        ))
+        .right_aligned(),
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 30 || inner.height == 0 {
+        return;
+    }
+    if remote.gpus.is_empty() {
+        let note = if remote.error.is_empty() {
+            "waiting for data…".to_string()
+        } else {
+            remote.error.clone()
+        };
+        let line = Line::from(vec![
+            Span::styled(
+                format!("  {} ", fit_cell(&remote.label, 32)),
+                Style::default().fg(MUTED),
+            ),
+            Span::styled(
+                fit_cell(&note, (inner.width as usize).saturating_sub(36)),
+                Style::default().fg(YELLOW),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        return;
+    }
+
+    let cols = table_columns(inner.width as usize);
+    for (position, row) in remote.gpus.iter().take(shown).enumerate() {
+        if position as u16 >= inner.height {
+            break;
+        }
+        let rect = Rect::new(inner.x, inner.y + position as u16, inner.width, 1);
+        let line = gpu_row_line(row.index as usize, row, false, false, cols);
+        let line_width = line.width() as u16;
+        frame.render_widget(Paragraph::new(line), rect);
+        if cols.trend > 0 {
+            let key = super::state_shell::remote_history_key(&remote.key, row);
+            if let Some(history) = state.remote_gpu_history.get(&key) {
+                let x = inner.x + line_width + 2;
+                if x + cols.trend as u16 <= inner.x + inner.width {
+                    frame.render_widget(
+                        Paragraph::new(trend_lines_scaled(
+                            history, cols.trend, 1, GPU_ACCENT, 100.0,
+                        )),
+                        Rect::new(x, rect.y, cols.trend as u16, 1),
+                    );
+                }
+            }
+        }
+    }
 }
