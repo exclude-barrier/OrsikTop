@@ -1332,7 +1332,10 @@ vllm:generation_tokens_total{{{labels}}} {generated}
     let computed = second.prompt_tps.unwrap();
     let generated = second.generation_tps.unwrap();
     assert_eq!(second.prompt_rate_source, Some(RateSource::VllmCompute));
-    assert_eq!(second.generation_rate_source, Some(RateSource::VllmGenerated));
+    assert_eq!(
+        second.generation_rate_source,
+        Some(RateSource::VllmGenerated)
+    );
     // Two engines computed 20 prompt tokens and generated 15 tokens over
     // the same interval. The other 180 prompt tokens came from cache.
     assert!((computed / generated - 20.0 / 15.0).abs() < 1e-10);

@@ -68,7 +68,9 @@ fn live_long_context_backend() {
             assert!(rate.is_none_or(|value| value.is_finite() && value >= 0.0));
         }
         prefill |= sample.prompt_tps.is_some_and(|rate| rate > 0.0);
-        mean |= sample.request_prefill_mean_tps.is_some_and(|rate| rate > 0.0);
+        mean |= sample
+            .request_prefill_mean_tps
+            .is_some_and(|rate| rate > 0.0);
         decode |= sample.generation_tps.is_some_and(|rate| rate > 0.0);
         context |= sample.context_used.is_some() && sample.context_size > 0;
         println!(
