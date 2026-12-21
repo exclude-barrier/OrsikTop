@@ -4,6 +4,10 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Show verified live rate sources separately from request means and lifetime averages; add opt-in real-server long-context checks.
+
 ### Fixed
 
 - Strata: preserve measured slot prefill rates; label the active request's prefill mean separately, honor the server-reported phase, and reject negative or incorrectly scoped counters.

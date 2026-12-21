@@ -1377,3 +1377,20 @@ fn strata_request_mean_is_labeled_and_never_reported_as_live_rate() {
     assert!(!text.contains("PP REQ AVG"), "{text}");
     assert!(text.contains("150.0 tok/s"), "{text}");
 }
+
+#[test]
+fn live_rate_sources_are_shown_without_relabeling_request_mean() {
+    use crate::llama::RateSource;
+    let llm = LlmStats {
+        connected: true,
+        metrics_available: true,
+        prompt_tps: Some(200.0),
+        generation_tps: Some(20.0),
+        prompt_rate_source: Some(RateSource::SlotDelta),
+        generation_rate_source: Some(RateSource::StrataWindow),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 100, 14);
+    assert!(text.contains("PREFILL SLOT"), "{text}");
+    assert!(text.contains("DECODE WIN"), "{text}");
+}

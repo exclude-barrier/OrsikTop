@@ -414,6 +414,12 @@ fn connected_probe_report(stats: &LlmStats) -> String {
             tps_text(stats.generation_tps)
         ));
     }
+    if stats.prompt_rate_source.is_some() || stats.generation_rate_source.is_some() {
+        use crate::llama::RateSource;
+        let pp = stats.prompt_rate_source.map_or("—", RateSource::label);
+        let tg = stats.generation_rate_source.map_or("—", RateSource::label);
+        lines.push(format!("  source     : prompt {pp}, generation {tg}"));
+    }
     if let Some(mean) = stats.request_prefill_mean_tps {
         lines.push(format!("  pp req avg : {mean:.1} tps (not live)"));
     }

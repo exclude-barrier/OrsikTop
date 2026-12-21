@@ -10,16 +10,17 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::{
-    apply_local_spec_fallback, apply_slots_json, average_over_seconds, choose_live_throughput,
-    classify_backend, completion_split, counter_delta_opt, counter_rate, endpoint_is_loopback,
-    endpoint_url, fetch_json, fetch_raw, join_or, json_string, json_u64_path,
-    local_speculative_process_config, model_display_name, parse_metrics_body, pick_metric_opt,
-    sanitize_error_text, slot_delta_tps, speculative_config, CachedProps, JsonOutcome,
-    LlamaMonitor, LlmStats, LocalSpeculativeConfig, MetricsFormat, MetricsOutcome, ParsedMetrics,
-    PreviousMetricCounters, PreviousSlotCounters, SlotCounter, SpeculativeConfig,
-    LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH, SLOT_STALL_HOLD,
-    SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
+    apply_local_spec_fallback, apply_slots_json, average_over_seconds, classify_backend,
+    completion_split, counter_delta_opt, counter_rate, endpoint_is_loopback, endpoint_url,
+    fetch_json, fetch_raw, join_or, json_string, json_u64_path, local_speculative_process_config,
+    model_display_name, parse_metrics_body, pick_metric_opt, sanitize_error_text, slot_delta_tps,
+    speculative_config, CachedProps, JsonOutcome, LlamaMonitor, LlmStats, LocalSpeculativeConfig,
+    MetricsFormat, MetricsOutcome, ParsedMetrics, PreviousMetricCounters, PreviousSlotCounters,
+    SlotCounter, SpeculativeConfig, LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH,
+    SLOT_STALL_HOLD, SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
 };
+
+use super::{LiveRate, RateSource};
 
 impl LlamaMonitor {
     pub fn new(server: &str) -> Result<Self, reqwest::Error> {
@@ -348,13 +349,14 @@ impl LlamaMonitor {
                     metric_live.0,
                     self.reconcile_finished_decode(metric_live.1, split, at),
                 );
-                (stats.prompt_tps, stats.generation_tps) =
-                    choose_live_throughput(slot_live, metric_live);
+                let (prompt, generation) = LiveRate::from_slots_and_metrics(slot_live, metric_live);
+                stats.set_live_rates(prompt, generation);
             }
             _ => {
                 self.finished_decode = None;
-                (stats.prompt_tps, stats.generation_tps) =
-                    choose_live_throughput((None, None), metric_live);
+                let (prompt, generation) =
+                    LiveRate::from_slots_and_metrics((None, None), metric_live);
+                stats.set_live_rates(prompt, generation);
                 self.previous_slots = PreviousSlotCounters::default();
             }
         }
@@ -368,12 +370,15 @@ impl LlamaMonitor {
         if parsed.format == Some(MetricsFormat::Strata) {
             let live = strata_live.unwrap_or_default();
             use crate::strata::StrataPhase;
-            stats.prompt_tps = match live.phase {
+            let prompt = match live.phase {
                 Some(StrataPhase::Reading | StrataPhase::Generating) => slot_prompt_live,
                 _ => None,
             };
             stats.request_prefill_mean_tps = live.request_prefill_mean_tps;
-            stats.generation_tps = live.decode_tps;
+            stats.set_live_rates(
+                LiveRate(prompt, RateSource::SlotDelta),
+                LiveRate(live.decode_tps, RateSource::StrataWindow),
+            );
             stats.strata_phase = live.phase;
             // Reuse the already-fetched /metrics for active request progress on
             // a version whose /slots carries no progress counters (Strata
@@ -402,8 +407,16 @@ impl LlamaMonitor {
             stats.spec_batch_acceptance_pct = sglang.spec_batch_acceptance_pct;
             sglang.batch.apply(&mut stats);
             // Completed-request totals are reported separately from live rates.
-            stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
-            stats.generation_tps = sglang.decode_tps;
+            let source = if sglang.prefill_realtime {
+                RateSource::SglangRealtime
+            } else {
+                RateSource::SglangEffective
+            };
+            let prompt = self.sglang_prefill_rate(sglang.prefill_tokens, at);
+            stats.set_live_rates(
+                LiveRate(prompt, source),
+                LiveRate(sglang.decode_tps, RateSource::SglangGauge),
+            );
         }
 
         self.previous_vllm = match (parsed.vllm, metrics_received_at) {
@@ -416,8 +429,11 @@ impl LlamaMonitor {
                         );
                     }
                 }
-                (stats.prompt_tps, stats.generation_tps) =
-                    vllm.live_rates(at, self.previous_vllm.as_ref());
+                let (prompt, generation) = vllm.live_rates(at, self.previous_vllm.as_ref());
+                stats.set_live_rates(
+                    LiveRate(prompt, RateSource::VllmCompute),
+                    LiveRate(generation, RateSource::VllmGenerated),
+                );
                 vllm.batch().apply(&mut stats);
                 Some((at, vllm))
             }

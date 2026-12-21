@@ -14,6 +14,7 @@ pub(crate) struct SglangMetrics {
     pub model: Option<String>,
     pub context_capacity: Option<u64>,
     pub prefill_tokens: PrefillCounters,
+    pub prefill_realtime: bool,
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
     pub spec_batch_acceptance_pct: Option<f64>,
@@ -160,7 +161,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             "sglang:cached_tokens_total" => "llamacpp:prompt_tokens_cached_total",
             "sglang:generation_tokens_total" => "llamacpp:tokens_predicted_total",
             "sglang:prefill_effective_tokens_total" => {
-                if metric_label(sample, "mode").as_deref() == Some("input") {
+                if metric_label(sample, "mode").as_deref() == Some("input")
+                    && is_primary_parallel_rank(sample)
+                {
                     if let Some(series) = metric_series(sample) {
                         prefill_valid &=
                             sglang.prefill_tokens.insert(series, sample.value).is_none();
@@ -208,6 +211,7 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     if !prefill_valid {
         sglang.prefill_tokens.clear();
     } else if sglang.prefill_tokens.is_empty() && realtime_prefill_valid {
+        sglang.prefill_realtime = !realtime_prefill.is_empty();
         sglang.prefill_tokens = realtime_prefill;
     }
     if decode_valid {
@@ -378,7 +382,11 @@ mod tests {
         assert_eq!(counters.values().copied().collect::<Vec<_>>(), vec![100.0]);
         let both = fallback + "sglang:prefill_effective_tokens_total{mode=\"input\"} 200\n";
         assert_eq!(
-            parse(&both).prefill_tokens.values().copied().collect::<Vec<_>>(),
+            parse(&both)
+                .prefill_tokens
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
             vec![200.0]
         );
     }

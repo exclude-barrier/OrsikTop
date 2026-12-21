@@ -163,6 +163,12 @@ Tag-triggered publication requires successful Rust checks, script regression tes
 security checks and an MSRV build through the reusable CI workflow. See
 [Development](docs/DEVELOPMENT.md) for the validation commands.
 
+### Backend compatibility checks
+
+Run the opt-in [live backend and long-context test](docs/LIVE_BACKEND_CHECK.md)
+against an actual local inference server. Live throughput provenance is shown
+in the KPI labels when space permits and in diagnostic output.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

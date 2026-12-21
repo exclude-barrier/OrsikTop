@@ -328,10 +328,26 @@ pub(super) fn draw_llm(
     let prefill_mean = llm
         .request_prefill_mean_tps
         .filter(|_| llm.prompt_tps.is_none() && fresh);
+    let decode_label = if let Some(source) = llm.generation_rate_source.filter(|_| fresh) {
+        format!("DECODE {}", source.short_label())
+    } else {
+        "DECODE".to_string()
+    };
+    let prefill_label = if prefill_mean.is_some() {
+        "PP REQ AVG".to_string()
+    } else if let Some(source) = llm.prompt_rate_source.filter(|_| fresh) {
+        format!("PREFILL {}", source.short_label())
+    } else {
+        "PREFILL".to_string()
+    };
     let kpi_labels = Line::from(vec![
-        kpi_label("DECODE"),
-        kpi_label(if prefill_mean.is_some() {
-            "PP REQ AVG"
+        kpi_label(if decode_label.len() < kpi_width {
+            &decode_label
+        } else {
+            "DECODE"
+        }),
+        kpi_label(if prefill_label.len() < kpi_width {
+            &prefill_label
         } else {
             "PREFILL"
         }),
