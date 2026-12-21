@@ -4,6 +4,11 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+- Reject invalid and conflicting aggregate telemetry, mark expired remote GPU
+  history gaps, sample diagnostic rates across a counter interval, and discard
+  old server stats after a known identity change. Consolidate validation
+  guidance and reprioritize the engineering backlog.
+
 ### Added
 
 - **Remote GPUs.** A remote GPU source (`gpu_sources=` in the config, `--gpu-source` for one run) reads the GPUs of another inference host without installing anything that keeps running there: `ssh://user@host` streams `nvidia-smi` over the user's SSH keys (`BatchMode`, reconnect with back-off), an `http(s)://` URL reads an NVIDIA DCGM exporter or `nvidia_gpu_exporter`. Sources match servers by host (`?host=` for SSH aliases).

@@ -41,8 +41,9 @@ erkannt**, nie angenommen. Die Erkennung liest den tatsächlichen
 | Strata | JSON-Objekt (`{…}`) | `is_strata_metrics`: `totals` ist ein Objekt **und** mindestens eine Markergruppe (`engine`, `live`, `requests_kept`, `hardware`, `hardware_static`, `conversation_cache`) ist vorhanden | `Strata` |
 | — | JSON, aber kein Strata-Objekt / fremdes Prometheus | nicht erkannt | `—` (Unknown) |
 
-**Seit v0.5.0** kommen zwei Prometheus-Backends hinzu, die **nur explizit
-konfiguriert** werden (keine Auto-Discovery):
+**Seit v0.5.0** kommen zwei Prometheus-Backends hinzu. Seit v0.6.0
+erkennt die lokale Prozesssuche auch SGLang und vLLM; explizite Endpoints
+bleiben möglich. Siehe [USAGE.md](USAGE.md) für den aktuellen Stand:
 
 | Backend | Wire-Format | Voraussetzung | Anzeige |
 | --- | --- | --- | --- |

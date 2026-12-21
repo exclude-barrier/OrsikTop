@@ -1,11 +1,15 @@
-# Backlog progress and resume point
+# Historical backlog progress (2026-11-14)
 
 Companion log of [`ENGINEERING_BACKLOG.md`](ENGINEERING_BACKLOG.md). It records
 **how far the backlog has been worked off**, what was verified for each closed
 item, and exactly where to continue. Nothing here is a claim about behavior that
 the tests do not cover.
 
-## How to resume (read this first)
+> Historical record only. Do not execute this queue verbatim: the active
+> priorities are in [Engineering backlog: current triage](ENGINEERING_BACKLOG.md#current-triage-2026-12-21).
+> Current test gates are defined in [DEVELOPMENT.md](DEVELOPMENT.md#validation).
+
+## Original resume instructions (historical)
 
 ```bash
 git status --short          # must be clean, or finish/stash the leftover first

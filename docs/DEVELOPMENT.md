@@ -95,6 +95,11 @@ cargo test --all-targets --locked
 python3 -B -m unittest discover -s scripts/tests -v
 ```
 
+The authoritative test gate is the actual output of
+`cargo test --all-targets --locked` in CI. Record passed and ignored counts
+per release; do not lower the count without an explicit decision. Historical
+counts in evidence documents are not current minimums.
+
 The same CI `rust` job also compiles the release profile and runs the
 dependency-policy and smoke gates on every push to `main` and every pull
 request:

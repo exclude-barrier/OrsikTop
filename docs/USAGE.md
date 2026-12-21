@@ -183,7 +183,7 @@ orsiktop --gpu 0000:41:00.0
 | Command | Effect |
 | --- | --- |
 | `orsiktop update` | Update a standalone installation through its companion updater |
-| `orsiktop diag` | Print a read-only diagnostics summary for bug reports |
+| `orsiktop diag` | Read-only diagnostics; one follow-up LLM sample after 250 ms if connected and a live rate is missing |
 | `orsiktop diag --servers` | Probe each monitored endpoint once and list over-limit entries without probing them |
 | `orsiktop diag` (with `gpu_sources`) | Also samples each remote GPU source once |
 | `orsiktop uninstall` | Remove standalone binaries, keeping configuration |
