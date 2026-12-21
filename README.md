@@ -8,9 +8,9 @@
 
 OrsikTop brings **LLM inference, GPU telemetry, system load and processes** into one terminal dashboard. Monitor llama.cpp, Strata, SGLang or vLLM endpoints alongside the Linux or Windows machine running OrsikTop, without a browser, daemon, database or account. Monitoring is read-only: OrsikTop does not start, stop or reconfigure your inference servers.
 
-![OrsikTop dashboard: llama.cpp generating with Qwen4-35B-A3B on an NVIDIA GeForce RTX 4090, three servers in the header strip](assets/orsiktop.png)
+![OrsikTop v0.9.0 dashboard with four inference backends, remote GPUs, KV-cache occupancy and throughput](assets/orsiktop.png)
 
-*The dashboard at 150×44 cells, rendered from the real UI code with sample values modeled on a live run: llama.cpp serving Qwen4-35B-A3B (262K context) on an RTX 4090 and an i9-12900K, plus a vLLM and an offline SGLang server in the server strip. Fields marked `—` are unavailable, not measured zeroes.*
+*The v0.9.0 dashboard at 160×48 cells, rendered by the actual TUI code with clearly labeled fixture data: vLLM with two remote RTX 4090 GPUs, KV-cache occupancy, prefill/decode history and local system telemetry, alongside llama.cpp, SGLang and Strata. This is a UI demonstration, not a live benchmark. Fields marked `—` are unavailable, not measured zeroes.*
 
 [Quick start](#quick-start) · [Everyday use](#everyday-use) · [Compatibility](#compatibility-and-limits) · [Documentation](#documentation)
 
