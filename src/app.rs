@@ -319,8 +319,13 @@ pub fn run(
                     &mut snapshot,
                     &mut ui_state,
                 );
-                snapshot.servers =
-                    build_server_summaries(&order, &endpoints, &registry, &ui_state, Instant::now());
+                snapshot.servers = build_server_summaries(
+                    &order,
+                    &endpoints,
+                    &registry,
+                    &ui_state,
+                    Instant::now(),
+                );
                 scheduler.mark_dirty();
             }
 
@@ -357,9 +362,14 @@ pub fn run(
                 let endpoint = endpoints.get(&selected).unwrap_or(&resolved.endpoint);
                 // The GPU box behind every server, and the remote GPUs of the
                 // selected server's host for the REMOTE GPUs table.
-                ui_state.set_remote_gpu(crate::remote_gpu::host_for(endpoint, &remote_hosts).cloned());
+                ui_state
+                    .set_remote_gpu(crate::remote_gpu::host_for(endpoint, &remote_hosts).cloned());
                 let local_gpus = ui_state.local_gpu_rows(&snapshot.gpu);
-                crate::remote_gpu::annotate_servers(&mut snapshot.servers, &remote_hosts, &local_gpus);
+                crate::remote_gpu::annotate_servers(
+                    &mut snapshot.servers,
+                    &remote_hosts,
+                    &local_gpus,
+                );
                 let auto = if endpoint == &resolved.endpoint {
                     resolved.auto
                 } else {
