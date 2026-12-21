@@ -311,7 +311,12 @@ impl LlamaMonitor {
         } else {
             self.sglang_prefill.clear();
         }
-        if parsed.format == Some(MetricsFormat::Strata) {
+        // An omitted timestamp is not a new identity. Keep the last known
+        // Strata session across missing fields, but not a proven format switch.
+        if format_changed {
+            self.last_strata_since = None;
+        }
+        if parsed.format == Some(MetricsFormat::Strata) && parsed.strata_since.is_some() {
             self.last_strata_since = parsed.strata_since;
         }
 

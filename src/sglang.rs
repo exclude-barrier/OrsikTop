@@ -1,6 +1,6 @@
 //! Maps SGLang Prometheus metrics to the monitor's shared telemetry fields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::batch::BatchTelemetry;
 use crate::llama::{metric_label, metric_series, MetricSample};
@@ -60,6 +60,40 @@ fn batch_acceptance_pct<'a>(ranks: impl Iterator<Item = &'a SchedulerRank>) -> O
     (rank.spec_configured || rate > 0.0).then_some(rate * 100.0)
 }
 
+/// Only aggregate complete, non-conflicting series for each metric family.
+fn relevant_series(sample: &MetricSample) -> bool {
+    match sample.name.as_str() {
+        "sglang:num_running_reqs"
+        | "sglang:num_queue_reqs"
+        | "sglang:gen_throughput"
+        | "sglang:spec_accept_rate"
+        | "sglang:spec_num_draft_tokens" => {
+            metric_label(sample, "priority").is_none_or(|priority| priority.is_empty())
+        }
+        "sglang:realtime_tokens_total" => {
+            metric_label(sample, "mode").as_deref() == Some("prefill_compute")
+        }
+        "sglang:prefill_effective_tokens_total" => {
+            metric_label(sample, "mode").as_deref() == Some("input")
+        }
+        "sglang:per_stage_req_latency_seconds_sum" => {
+            metric_label(sample, "stage").as_deref() == Some("prefill_forward")
+        }
+        "sglang:prompt_tokens_total"
+        | "sglang:cached_tokens_total"
+        | "sglang:generation_tokens_total"
+        | "sglang:context_len"
+        | "sglang:spec_verify_calls_total"
+        | "sglang:num_used_tokens"
+        | "sglang:max_total_num_tokens"
+        | "sglang:inter_token_latency_seconds_sum"
+        | "sglang:prompt_tokens_histogram_count"
+        | "sglang:prompt_tokens_histogram_sum"
+        | "sglang:generation_tokens_histogram_sum" => true,
+        _ => false,
+    }
+}
+
 /// Detect SGLang using parsed samples and keep only its own telemetry. Request
 /// gauges can include priority breakdowns alongside the totals.
 pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics> {
@@ -70,10 +104,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut sglang = SglangMetrics::default();
     let mut models = std::collections::BTreeSet::new();
     let mut capacities = std::collections::BTreeSet::new();
-    let mut prefill_valid = true;
-    let mut realtime_prefill_valid = true;
+    let mut observations = BTreeMap::new();
+    let mut invalid = BTreeSet::new();
     let mut realtime_prefill = PrefillCounters::new();
-    let mut decode_valid = true;
     let mut spec_valid = true;
     let mut ranks = BTreeMap::<_, SchedulerRank>::new();
     let mut canonical: Vec<MetricSample> = Vec::new();
@@ -90,20 +123,44 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         // The same scheduler work can be reported by each tensor/pipeline
         // peer. Apply the existing primary-rank policy to all its counters,
         // gauges and timing histograms, not just KV and prefill.
-        if sample.value < 0.0 || !is_primary_parallel_rank(sample) {
+        if !is_primary_parallel_rank(sample) || !relevant_series(sample) {
+            continue;
+        }
+        let name = sample.name.as_str();
+        let Some(mut series) = metric_series(sample) else {
+            invalid.insert(name);
+            continue;
+        };
+        // An empty priority label and no priority label describe the same
+        // aggregate, not two independent workers.
+        if matches!(
+            name,
+            "sglang:num_running_reqs"
+                | "sglang:num_queue_reqs"
+                | "sglang:gen_throughput"
+                | "sglang:spec_accept_rate"
+                | "sglang:spec_num_draft_tokens"
+        ) {
+            series.retain(|(label, _)| label != "priority");
+        }
+        if sample.value < 0.0
+            || observations
+                .insert((name, series), sample)
+                .is_some_and(|previous: &MetricSample| previous.value != sample.value)
+        {
+            invalid.insert(name);
+        }
+    }
+
+    for ((name, series), sample) in observations {
+        if invalid.contains(name) {
             continue;
         }
         // Some SGLang releases expose computed live prefill tokens only as
         // realtime_tokens_total. Keep the two sources separate; switching
         // source changes the series identity and resets the rate baseline.
-        if sample.name == "sglang:realtime_tokens_total"
-            && metric_label(sample, "mode").as_deref() == Some("prefill_compute")
-        {
-            if let Some(series) = metric_series(sample) {
-                realtime_prefill_valid &= realtime_prefill.insert(series, sample.value).is_none();
-            } else {
-                realtime_prefill_valid = false;
-            }
+        if name == "sglang:realtime_tokens_total" {
+            realtime_prefill.insert(series.clone(), sample.value);
         }
         if batch.collect(sample) {
             continue;
@@ -113,32 +170,14 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             | "sglang:gen_throughput"
             | "sglang:spec_accept_rate"
             | "sglang:spec_num_draft_tokens" => {
-                let Some(mut series) = metric_series(sample) else {
-                    if matches!(
-                        sample.name.as_str(),
-                        "sglang:num_running_reqs" | "sglang:gen_throughput"
-                    ) {
-                        decode_valid = false;
-                    }
-                    continue;
-                };
-                if series
-                    .iter()
-                    .any(|(label, value)| label == "priority" && !value.is_empty())
-                {
-                    continue;
-                }
-                // The aggregate may carry priority="" when scheduling by
-                // priority is enabled. It still belongs to the same rank.
-                series.retain(|(label, _)| label != "priority");
                 let rank = ranks.entry(series).or_default();
                 match sample.name.as_str() {
                     "sglang:num_running_reqs" => {
-                        decode_valid &= rank.running.replace(sample.value).is_none();
+                        rank.running = Some(sample.value);
                         "llamacpp:requests_processing"
                     }
                     "sglang:gen_throughput" => {
-                        decode_valid &= rank.throughput.replace(sample.value).is_none();
+                        rank.throughput = Some(sample.value);
                         continue;
                     }
                     "sglang:spec_accept_rate" => {
@@ -153,24 +192,12 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
                     }
                 }
             }
-            "sglang:num_queue_reqs" => {
-                if metric_label(sample, "priority").is_some_and(|priority| !priority.is_empty()) {
-                    continue;
-                }
-                "llamacpp:requests_deferred"
-            }
+            "sglang:num_queue_reqs" => "llamacpp:requests_deferred",
             "sglang:prompt_tokens_total" => "llamacpp:prompt_tokens_total",
             "sglang:cached_tokens_total" => "llamacpp:prompt_tokens_cached_total",
             "sglang:generation_tokens_total" => "llamacpp:tokens_predicted_total",
             "sglang:prefill_effective_tokens_total" => {
-                if metric_label(sample, "mode").as_deref() == Some("input") {
-                    if let Some(series) = metric_series(sample) {
-                        prefill_valid &=
-                            sglang.prefill_tokens.insert(series, sample.value).is_none();
-                    } else {
-                        prefill_valid = false;
-                    }
-                }
+                sglang.prefill_tokens.insert(series, sample.value);
                 continue;
             }
             "sglang:context_len" => {
@@ -208,13 +235,14 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     } else {
         None
     };
-    if !prefill_valid {
-        sglang.prefill_tokens.clear();
-    } else if sglang.prefill_tokens.is_empty() && realtime_prefill_valid {
+    if sglang.prefill_tokens.is_empty()
+        && !invalid.contains("sglang:prefill_effective_tokens_total")
+        && !invalid.contains("sglang:realtime_tokens_total")
+    {
         sglang.prefill_realtime = !realtime_prefill.is_empty();
         sglang.prefill_tokens = realtime_prefill;
     }
-    if decode_valid {
+    if !invalid.contains("sglang:num_running_reqs") {
         let reported = ranks
             .values()
             .filter(|rank| rank.running.is_some() || rank.throughput.is_some());
@@ -385,6 +413,53 @@ mod tests {
         }));
         assert!(samples.iter().any(|sample| {
             sample.name == "llamacpp:tokens_predicted_total" && sample.value == 2000.0
+        }));
+    }
+
+    #[test]
+    fn identical_series_do_not_double_count_totals_or_timings() {
+        let body = r#"
+sglang:num_running_reqs{dp_rank="0"} 1
+sglang:num_running_reqs{priority="",dp_rank="0"} 1
+sglang:gen_throughput{dp_rank="0"} 100
+sglang:generation_tokens_total{dp_rank="0",model_name="m"} 500
+sglang:generation_tokens_total{model_name="m",dp_rank="0"} 500
+sglang:inter_token_latency_seconds_sum{dp_rank="0"} 5
+sglang:inter_token_latency_seconds_sum{dp_rank="0"} 5
+"#;
+        let mut samples = parse_prometheus(body);
+        let metrics = normalize(&mut samples).unwrap();
+        assert_eq!(metrics.decode_tps, Some(100.0));
+        assert_eq!(metrics.batch.decode_tokens, Some(500.0));
+        assert_eq!(metrics.batch.decode_seconds, Some(5.0));
+        assert!(samples.iter().any(|sample| {
+            sample.name == "llamacpp:requests_processing" && sample.value == 1.0
+        }));
+        assert!(samples.iter().any(|sample| {
+            sample.name == "llamacpp:tokens_predicted_total" && sample.value == 500.0
+        }));
+    }
+
+    #[test]
+    fn invalid_series_do_not_leave_partial_server_totals() {
+        let body = r#"
+sglang:num_running_reqs{dp_rank="0"} 1
+sglang:num_running_reqs{dp_rank="1"} -1
+sglang:gen_throughput{dp_rank="0"} 100
+sglang:generation_tokens_total{dp_rank="0"} 500
+sglang:generation_tokens_total{dp_rank="0"} 600
+sglang:generation_tokens_total{dp_rank="1"} 1000
+sglang:inter_token_latency_seconds_sum{dp_rank="0"} 5
+"#;
+        let mut samples = parse_prometheus(body);
+        let metrics = normalize(&mut samples).unwrap();
+        assert_eq!(metrics.decode_tps, None);
+        assert_eq!(metrics.batch.decode_tokens, None);
+        assert!(!samples.iter().any(|sample| {
+            matches!(
+                sample.name.as_str(),
+                "llamacpp:requests_processing" | "llamacpp:tokens_predicted_total"
+            )
         }));
     }
 

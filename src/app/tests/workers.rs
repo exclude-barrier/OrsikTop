@@ -1290,3 +1290,20 @@ fn loop_error_still_stops_and_joins_all_workers() {
     assert!(stop.load(Ordering::Relaxed));
     assert_eq!(finished.load(Ordering::Relaxed), 3);
 }
+
+#[test]
+fn remote_gpu_worker_panic_is_reported_at_shutdown() {
+    let stop = AtomicBool::new(false);
+    let result = crate::app::finish_workers(
+        Ok(()),
+        &stop,
+        thread::spawn(|| {}),
+        thread::spawn(|| {}),
+        vec![thread::spawn(|| panic!("remote failure"))],
+    );
+    assert!(stop.load(Ordering::Relaxed));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "remote GPU worker panicked"
+    );
+}

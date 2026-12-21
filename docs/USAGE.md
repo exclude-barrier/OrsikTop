@@ -151,7 +151,7 @@ gpu_sources=["ssh://chris@192.168.1.20"]
 | `process_refresh_ms` | 1000 ms | 100–60,000 ms |
 | `offline_grace_ms` | 2500 ms | 0–60,000 ms; 0 disables holding the last good LLM sample |
 | `auto_discovery` | `true` | Local llama.cpp discovery |
-| `gpu_sources` | empty | JSON array of remote GPU sources (see [Remote GPUs](#remote-gpus)); not editable in the Settings dialog, kept on save. An invalid entry stops startup with an error |
+| `gpu_sources` | empty | JSON array of remote GPU sources (see [Remote GPUs](#remote-gpus)); not editable in the Settings dialog, kept on save. An invalid source URL stops startup with an error; malformed JSON warns and skips the malformed entry |
 
 Unknown keys are ignored. Repeated scalar keys use the last parsed value; repeated `servers=` lines accumulate endpoints, which are then de-duplicated. Legacy `gpu_index=` is accepted when `gpu=` is absent. A legacy `server=` configuration without an explicit `auto_discovery` key selects manual mode. Bounds are applied when settings are loaded or changed.
 

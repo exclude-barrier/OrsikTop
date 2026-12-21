@@ -45,8 +45,14 @@ impl VllmMetrics {
         let mut metrics = Self::default();
         let mut conflicts = BTreeSet::new();
         let mut capacity_conflicts = BTreeSet::new();
-        for sample in samples.iter().filter(|sample| sample.value >= 0.0) {
+        for sample in samples.iter() {
             if sample.name == "vllm:cache_config_info" {
+                if sample.value < 0.0 {
+                    let key = metric_label(sample, "engine");
+                    metrics.kv_capacity.remove(&key);
+                    capacity_conflicts.insert(key);
+                    continue;
+                }
                 if let Some(capacity) = metric_label(sample, "kv_cache_size_tokens")
                     .and_then(|raw| raw.parse::<f64>().ok())
                     .filter(|value| value.is_finite() && *value >= 1.0)
@@ -78,7 +84,7 @@ impl VllmMetrics {
                 {
                     |engine| &mut engine.computed
                 }
-                "vllm:kv_cache_usage_perc" if sample.value <= 1.0 => |engine| &mut engine.kv_usage,
+                "vllm:kv_cache_usage_perc" => |engine| &mut engine.kv_usage,
                 "vllm:request_prompt_tokens_count" => |engine| &mut engine.finished,
                 "vllm:request_prompt_tokens_sum" => |engine| &mut engine.finished_prompt,
                 "vllm:request_generation_tokens_sum" => |engine| &mut engine.finished_generated,
@@ -98,7 +104,12 @@ impl VllmMetrics {
             // Identical duplicates are harmless, but conflicting observations
             // cannot prove a single counter baseline. Do not select the max.
             if !conflicts.contains(&series) {
-                if observed.is_some_and(|old| old != sample.value) {
+                // Register the engine even if its only exposed field is
+                // invalid, so other engines cannot form a partial total.
+                if sample.value < 0.0
+                    || (sample.name == "vllm:kv_cache_usage_perc" && sample.value > 1.0)
+                    || observed.is_some_and(|old| old != sample.value)
+                {
                     *observed = None;
                     conflicts.insert(series);
                 } else {
@@ -279,6 +290,31 @@ mod tests {
         let later = at + std::time::Duration::from_secs(1);
         let rates = current.live_rates(later, Some(&(at, previous)));
         assert_eq!(rates, (None, None));
+    }
+
+    #[test]
+    fn invalid_only_engine_is_not_dropped_from_aggregates() {
+        let body = concat!(
+            "vllm:generation_tokens_total{engine=\"0\"} 500\n",
+            "vllm:generation_tokens_total{engine=\"1\"} -1\n",
+            "vllm:cache_config_info{engine=\"0\",kv_cache_size_tokens=\"1000\"} 1\n",
+            "vllm:kv_cache_usage_perc{engine=\"0\"} 0.25\n",
+            "vllm:kv_cache_usage_perc{engine=\"1\"} 1.2\n"
+        );
+        let mut samples = parse_prometheus(body);
+        let metrics = VllmMetrics::normalize(&mut samples).unwrap();
+        assert_eq!(metrics.engines.len(), 2);
+        assert!(samples.is_empty());
+        assert_eq!(metrics.batch().kv_used_tokens, None);
+        let at = Instant::now();
+        let earlier = VllmMetrics::normalize(&mut parse_prometheus(
+            "vllm:generation_tokens_total{engine=\"0\"} 100\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            metrics.live_rates(at + std::time::Duration::from_secs(1), Some(&(at, earlier))),
+            (None, None)
+        );
     }
 
     #[test]

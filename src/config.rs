@@ -116,7 +116,7 @@ pub fn load() -> AppConfig {
     };
     let (config, warning) = load_or_default(&path);
     if let Some(warning) = warning {
-        eprintln!("orsiktop: {warning}; using defaults");
+        eprintln!("orsiktop: {warning}");
     }
     config
 }
@@ -126,20 +126,21 @@ pub fn load() -> AppConfig {
 /// warning for the caller.
 fn load_or_default(path: &Path) -> (AppConfig, Option<String>) {
     match load_from_path(path) {
-        Ok(config) => (config, None),
+        Ok(parsed) => parsed,
         Err(ConfigLoadError::Missing) => (AppConfig::default().sanitized(), None),
-        Err(ConfigLoadError::Unreadable(message)) => {
-            (AppConfig::default().sanitized(), Some(message))
-        }
+        Err(ConfigLoadError::Unreadable(message)) => (
+            AppConfig::default().sanitized(),
+            Some(format!("{message}; using defaults")),
+        ),
     }
 }
 
 /// Read and parse one configuration file. `Missing` is kept distinct from any
 /// other read error so the caller can stay silent on a first run yet report a
 /// real problem (a directory, permissions, corrupt bytes) understandably.
-pub(crate) fn load_from_path(path: &Path) -> Result<AppConfig, ConfigLoadError> {
+pub(crate) fn load_from_path(path: &Path) -> Result<(AppConfig, Option<String>), ConfigLoadError> {
     match fs::read_to_string(path) {
-        Ok(text) => Ok(parse_config(&text)),
+        Ok(text) => Ok(parse_config_with_warning(&text)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(ConfigLoadError::Missing),
         Err(err) => Err(ConfigLoadError::Unreadable(format!(
             "could not read saved config at {}: {err}",
@@ -372,8 +373,14 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("config"))
 }
 
+#[cfg(test)]
 fn parse_config(text: &str) -> AppConfig {
+    parse_config_with_warning(text).0
+}
+
+fn parse_config_with_warning(text: &str) -> (AppConfig, Option<String>) {
     let mut config = AppConfig::default();
+    let mut warning = None;
     let mut saw_server = false;
     let mut saw_auto_discovery = false;
     let mut saw_gpu_key = false;
@@ -407,8 +414,12 @@ fn parse_config(text: &str) -> AppConfig {
                 }
             }
             GPU_SOURCES_KEY => {
-                if let Ok(sources) = serde_json::from_str::<Vec<String>>(value) {
-                    config.gpu_sources.extend(sources);
+                match serde_json::from_str::<Vec<String>>(value) {
+                    Ok(sources) => config.gpu_sources.extend(sources),
+                    Err(_) => {
+                        // Never echo malformed JSON: it may contain credentials.
+                        warning = Some("invalid gpu_sources JSON; ignoring malformed entry".into());
+                    }
                 }
             }
             GPU_KEY => {
@@ -458,7 +469,7 @@ fn parse_config(text: &str) -> AppConfig {
             config.gpu_selector = GpuSelector::Index(index);
         }
     }
-    config.sanitized()
+    (config.sanitized(), warning)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -606,7 +617,7 @@ mod tests {
             ..AppConfig::default()
         };
         save_to_path(&path, &config).unwrap();
-        assert_eq!(load_from_path(&path).unwrap(), config);
+        assert_eq!(load_from_path(&path).unwrap(), (config, None));
         assert_eq!(
             fs::read_to_string(&path)
                 .unwrap()
@@ -1111,6 +1122,28 @@ mod tests {
     }
 
     #[test]
+    fn malformed_gpu_sources_warn_without_losing_valid_settings_or_leaking_secrets() {
+        let dir = unique_temp_dir("bad-gpu-sources");
+        let path = dir.join("config");
+        fs::write(
+            &path,
+            concat!(
+                "server=http://localhost:9000\n",
+                "gpu_sources=[\"ssh://box\"]\n",
+                "gpu_sources=[\"http://box:9400/?token=PRIVATE_VALUE\", false]\n"
+            ),
+        )
+        .unwrap();
+        let (config, warning) = load_or_default(&path);
+        assert_eq!(config.server.as_deref(), Some("http://localhost:9000"));
+        assert_eq!(config.gpu_sources, ["ssh://box"]);
+        let warning = warning.expect("invalid JSON must be reported");
+        assert!(warning.contains("invalid gpu_sources JSON"));
+        assert!(!warning.contains("PRIVATE_VALUE"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn invalid_utf8_config_is_reported_as_unreadable() {
         let dir = unique_temp_dir("bad-utf8");
         let path = dir.join("config");
@@ -1129,7 +1162,8 @@ mod tests {
         let path = dir.join("config");
         fs::write(&path, "server=http://10.0.0.7:9090\ngpu_index=2\n").unwrap();
 
-        let config = load_from_path(&path).expect("valid config");
+        let (config, warning) = load_from_path(&path).expect("valid config");
+        assert!(warning.is_none());
         assert_eq!(config.server.as_deref(), Some("http://10.0.0.7:9090"));
         // Legacy `server=` implies manual mode; `gpu_index` migrates to Index.
         assert!(!config.auto_discovery);

@@ -116,7 +116,7 @@ pub(super) fn apply_slots_json(
         // progress, not occupied KV, and must not masquerade as occupancy. A
         // slot that reports no `n_prompt_tokens` leaves occupancy unknown
         // (`None`), never a fabricated zero.
-        let used_opt = prompt_tokens;
+        let used_opt = prompt_tokens.filter(|used| n_ctx == 0 || *used <= n_ctx);
         // Only a known occupancy may win the CTX row; an unknown slot can at
         // most supply the capacity/id via `fallback_*`.
         if let Some(used) = used_opt {
@@ -166,14 +166,16 @@ pub(super) fn apply_slots_json(
     stats.request_generated_tokens = (request_generated_complete && unknown == 0)
         .then_some(request_generated_tokens)
         .flatten();
-    let (context_used, context_size, context_slot_id) = match best_busy.or(best_any) {
+    // If a known active slot lacks valid occupancy, do not substitute a
+    // retained idle slot's context as though it belonged to the active task.
+    let best = if busy > 0 { best_busy } else { best_any };
+    let (context_used, context_size, context_slot_id) = match best {
         Some((used, n_ctx, slot_id)) => (Some(used), n_ctx, slot_id),
         None => {
             let (n_ctx, slot_id) = fallback_busy.or(fallback_any).unwrap_or((0, None));
             (None, n_ctx, slot_id)
         }
     };
-    stats.context_used = context_used;
     stats.context_slot_id = context_slot_id;
     stats.slot_overview = overview;
     // A slot without n_ctx reports 0; keep the /props-seeded (or previous)
@@ -183,6 +185,10 @@ pub(super) fn apply_slots_json(
     } else {
         stats.context_size
     };
+    // When the slot did not report n_ctx, also check the existing /props
+    // fallback capacity before presenting a complete context pair.
+    stats.context_used =
+        context_used.filter(|used| stats.context_size == 0 || *used <= stats.context_size);
     Ok(counters)
 }
 

@@ -1685,6 +1685,39 @@ fn strata_keeps_verified_slot_prefill_separate_from_request_mean() {
 }
 
 #[test]
+fn strata_session_change_survives_a_missing_since_sample() {
+    let backend = spawn_backend(|path, n| match path {
+        "/metrics" => {
+            let totals = match n {
+                0 => json!({"since": 1.0, "prompt_tokens": 0}),
+                1 => json!({"prompt_tokens": 0}),
+                _ => json!({"since": 2.0, "prompt_tokens": 0}),
+            };
+            (
+                200,
+                "application/json",
+                json!({"totals": totals, "live": {"state": "reading"}}).to_string(),
+            )
+        }
+        "/slots" => (
+            200,
+            "application/json",
+            json!([{
+                "id": 0, "id_task": 1, "is_processing": true,
+                "n_prompt_tokens_processed": n * 100
+            }])
+            .to_string(),
+        ),
+        _ => (404, "text/plain", String::new()),
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    assert_eq!(monitor.sample().prompt_tps, None);
+    assert!(monitor.sample().prompt_tps.is_some_and(|rate| rate > 0.0));
+    assert_eq!(monitor.sample().prompt_tps, None);
+    assert!(monitor.sample().prompt_tps.is_some_and(|rate| rate > 0.0));
+}
+
+#[test]
 fn llama_prefill_holds_chunk_rate_when_decode_counter_is_absent() {
     let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
     let slot = |prompt| {
