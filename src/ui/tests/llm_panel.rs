@@ -1356,3 +1356,24 @@ fn wide_panel_puts_mtp_spec_sample_link_beside_the_table() {
     assert!(!text.contains("SLOTS"), "{text}");
     assert!(text.contains("slot 1/1"), "{text}");
 }
+
+#[test]
+fn strata_request_mean_is_labeled_and_never_reported_as_live_rate() {
+    let llm = LlmStats {
+        connected: true,
+        metrics_available: true,
+        strata_phase: Some(crate::strata::StrataPhase::Reading),
+        request_prefill_mean_tps: Some(123.0),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 100, 14);
+    assert!(text.contains("PP REQ AVG"), "{text}");
+    assert!(text.contains("123.0 tok/s"), "{text}");
+    let live = LlmStats {
+        prompt_tps: Some(150.0),
+        ..llm
+    };
+    let text = render_llm_panel(&live, 100, 14);
+    assert!(!text.contains("PP REQ AVG"), "{text}");
+    assert!(text.contains("150.0 tok/s"), "{text}");
+}

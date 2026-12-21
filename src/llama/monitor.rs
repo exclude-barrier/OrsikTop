@@ -287,21 +287,29 @@ impl LlamaMonitor {
         // A wire-format switch (llama.cpp ↔ Strata) or a Strata counter reset
         // (`totals.since` change) makes the stored baseline incomparable, so
         // drop it instead of diffing across implementations or a restart.
-        let format_changed =
-            self.last_metrics_format.is_some() && self.last_metrics_format != parsed.format;
+        // An unavailable metrics endpoint is not evidence that the backend
+        // changed. Preserve independent slot baselines through such an outage.
+        let current_format = parsed.format.filter(|_| stats.metrics_available);
+        let format_changed = self.last_metrics_format.is_some()
+            && current_format.is_some()
+            && self.last_metrics_format != current_format;
         let since_changed = parsed.format == Some(MetricsFormat::Strata)
             && parsed.strata_since.is_some()
             && self.last_strata_since.is_some()
             && parsed.strata_since != self.last_strata_since;
         if format_changed || since_changed {
             self.previous_metrics = PreviousMetricCounters::default();
+            self.previous_slots = PreviousSlotCounters::default();
+            self.finished_decode = None;
             self.sglang_prefill.clear();
-            if format_changed {
-                self.last_spec_acceptance_pct = None;
-                self.last_spec_acceptance_at = None;
-            }
+            self.last_spec_acceptance_pct = None;
+            self.last_spec_acceptance_at = None;
         }
-        self.last_metrics_format = parsed.format;
+        if current_format.is_some() {
+            self.last_metrics_format = current_format;
+        } else {
+            self.sglang_prefill.clear();
+        }
         if parsed.format == Some(MetricsFormat::Strata) {
             self.last_strata_since = parsed.strata_since;
         }
@@ -321,6 +329,7 @@ impl LlamaMonitor {
             self.generated_delta = None;
             (None, None)
         };
+        let mut slot_prompt_live = None;
         match (slots_outcome, slots_received_at) {
             (Some(slots), Some(at)) => {
                 // A formally successful /slots array is not enough: if its
@@ -334,6 +343,7 @@ impl LlamaMonitor {
                         .map(|split| (split, seconds))
                 });
                 let slot_live = self.update_live_slot_throughput(slots, at);
+                slot_prompt_live = slot_live.0;
                 let metric_live = (
                     metric_live.0,
                     self.reconcile_finished_decode(metric_live.1, split, at),
@@ -353,12 +363,16 @@ impl LlamaMonitor {
         // so counter deltas are not a live rate. Use Strata's authoritative
         // windowed decode rate while it explicitly reports `state=generating`;
         // otherwise report unavailable (`—`) rather than a stale or fabricated
-        // speed. Strata exposes no instantaneous prefill field (its
-        // `prefill_tok_s_mean` is a per-request mean), so the live prefill rate
-        // stays unavailable; the lifetime averages from `totals` are unaffected.
+        // speed. Only verified /slots deltas can supply live prefill. The
+        // separately reported per-request mean must not enter the live graph.
         if parsed.format == Some(MetricsFormat::Strata) {
             let live = strata_live.unwrap_or_default();
-            stats.prompt_tps = None;
+            use crate::strata::StrataPhase;
+            stats.prompt_tps = match live.phase {
+                Some(StrataPhase::Reading | StrataPhase::Generating) => slot_prompt_live,
+                _ => None,
+            };
+            stats.request_prefill_mean_tps = live.request_prefill_mean_tps;
             stats.generation_tps = live.decode_tps;
             stats.strata_phase = live.phase;
             // Reuse the already-fetched /metrics for active request progress on
@@ -709,7 +723,10 @@ impl LlamaMonitor {
                 // busy slot reports zero deltas between chunks. Keep the old
                 // baseline then: the next moving sample averages over the
                 // whole chunk instead of alternating 0 and a spike.
-                held = live == (Some(0.0), Some(0.0))
+                held = matches!(
+                    live,
+                    (Some(0.0), Some(0.0)) | (Some(0.0), None) | (None, Some(0.0))
+                ) && self.previous_slots.slots == slots
                     && elapsed < SLOT_STALL_HOLD
                     && slots.iter().any(|slot| slot.processing == Some(true));
                 live

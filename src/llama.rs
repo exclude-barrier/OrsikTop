@@ -122,6 +122,8 @@ pub struct LlmStats {
     pub prompt_seconds_total: Option<f64>,
     pub generation_seconds_total: Option<f64>,
     pub prompt_tps: Option<f64>,
+    /// Backend-reported mean speed for the active request, never a live rate.
+    pub request_prefill_mean_tps: Option<f64>,
     pub generation_tps: Option<f64>,
     pub prompt_avg_tps: Option<f64>,
     pub generation_avg_tps: Option<f64>,
@@ -159,11 +161,19 @@ pub struct LlmStats {
 /// "offline" from the activity phase use [`activity_phase`]; the
 /// selected-server panel is only drawn with phases while connected.
 pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
-    let strata_phase = llm.strata_phase;
-    let generating = strata_phase == Some(crate::strata::StrataPhase::Generating)
-        || llm.generation_tps.is_some_and(|value| value > 0.05);
-    let reading = strata_phase == Some(crate::strata::StrataPhase::Reading)
-        || llm.prompt_tps.is_some_and(|value| value > 0.05);
+    use crate::{domain::ActivityPhase, strata::StrataPhase};
+    if let Some(phase) = llm.strata_phase {
+        return match phase {
+            StrataPhase::Reading => ActivityPhase::Prefill,
+            StrataPhase::Generating => ActivityPhase::Generating,
+            StrataPhase::Idle if llm.deferred_requests.is_some_and(|value| value > 0.0) => {
+                ActivityPhase::Queued
+            }
+            StrataPhase::Idle => ActivityPhase::Idle,
+        };
+    }
+    let generating = llm.generation_tps.is_some_and(|value| value > 0.05);
+    let reading = llm.prompt_tps.is_some_and(|value| value > 0.05);
     if generating {
         crate::domain::ActivityPhase::Generating
     } else if reading {
@@ -172,8 +182,7 @@ pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
         crate::domain::ActivityPhase::Processing
     } else if llm.deferred_requests.is_some_and(|value| value > 0.0) {
         crate::domain::ActivityPhase::Queued
-    } else if strata_phase == Some(crate::strata::StrataPhase::Idle)
-        || (llm.slots_available && llm.unknown_slots == 0)
+    } else if (llm.slots_available && llm.unknown_slots == 0)
         || llm.active_requests == Some(0.0)
     {
         crate::domain::ActivityPhase::Idle

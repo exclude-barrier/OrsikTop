@@ -1641,3 +1641,67 @@ fn a_negative_context_watermark_stays_unknown() {
     assert!(stats.metrics_available);
     assert_eq!(stats.context_high_watermark, None, "never a saturated 0");
 }
+
+#[test]
+fn strata_keeps_verified_slot_prefill_separate_from_request_mean() {
+    let backend = spawn_backend(|path, n| match path {
+        "/metrics" => (
+            200,
+            "application/json",
+            json!({
+                "totals": {"since": 1.0, "prompt_tokens": 0},
+                "live": {"state": "reading", "prefill_tok_s_mean": 123.0}
+            })
+            .to_string(),
+        ),
+        "/slots" => (
+            200,
+            "application/json",
+            json!([{
+                "id": 0, "id_task": 1, "is_processing": true,
+                "n_prompt_tokens_processed": n * 100
+            }])
+            .to_string(),
+        ),
+        _ => (404, "text/plain", String::new()),
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let first = monitor.sample();
+    assert_eq!(first.prompt_tps, None);
+    assert_eq!(first.request_prefill_mean_tps, Some(123.0));
+    let second = monitor.sample();
+    assert!(second.prompt_tps.is_some_and(|rate| rate > 0.0));
+    assert_eq!(second.request_prefill_mean_tps, Some(123.0));
+}
+
+#[test]
+fn llama_prefill_holds_chunk_rate_when_decode_counter_is_absent() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let slot = |prompt| {
+        vec![SlotCounter {
+            slot_id: Some(0),
+            task_id: Some(7),
+            processing: Some(true),
+            prompt_processed: Some(prompt),
+            decoded: None,
+        }]
+    };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(0), at(0)),
+        (None, None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(1000), at(1000)),
+        (Some(1000.0), None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(1000), at(1250)),
+        (Some(1000.0), None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(2000), at(3000)),
+        (Some(500.0), None)
+    );
+}

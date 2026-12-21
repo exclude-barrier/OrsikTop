@@ -325,9 +325,16 @@ pub(super) fn draw_llm(
     } else {
         ("—".to_string(), MUTED)
     };
+    let prefill_mean = llm
+        .request_prefill_mean_tps
+        .filter(|_| llm.prompt_tps.is_none() && fresh);
     let kpi_labels = Line::from(vec![
         kpi_label("DECODE"),
-        kpi_label("PREFILL"),
+        kpi_label(if prefill_mean.is_some() {
+            "PP REQ AVG"
+        } else {
+            "PREFILL"
+        }),
         kpi_label(if llm.context_is_kv_pool {
             "KV CACHE"
         } else {
@@ -385,7 +392,7 @@ pub(super) fn draw_llm(
         last_active_rate(&state.llm_history.decode),
     );
     kpi_values.extend(kpi_rate(
-        llm.prompt_tps,
+        llm.prompt_tps.or(prefill_mean),
         pp_active,
         last_active_rate(&state.llm_history.prefill),
     ));

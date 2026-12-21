@@ -6,6 +6,11 @@ All notable changes to OrsikTop will be documented here.
 
 ### Fixed
 
+- Strata: preserve measured slot prefill rates; label the active request's prefill mean separately, honor the server-reported phase, and reject negative or incorrectly scoped counters.
+- llama.cpp: retain the prompt chunk baseline when decode counters are absent; reset slot baselines when the backend or Strata session changes.
+- SGLang: support the explicit realtime computed-token counter as a prefill fallback and reject mismatched KV pool rank sets.
+- vLLM: reject conflicting duplicate engine readings and avoid counting a shared KV pool once per model.
+
 - Short PREFILL and DECODE bursts remain visible in history graphs even when a subsequent zero falls within the same display column. Verified slot-derived live rates stay visible if the independent /metrics endpoint is unavailable.
 
 ## [0.8.0] - 2026-12-18
