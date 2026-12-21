@@ -589,6 +589,33 @@ fn slot_without_usage_reports_unknown_context_used_not_zero() {
 }
 
 #[test]
+fn impossible_active_slot_occupancy_is_unknown_not_idle_context() {
+    let mut stats = LlmStats::default();
+    let slots = json!([
+        {"id": 0, "n_ctx": 131072, "is_processing": true, "n_prompt_tokens": 150000},
+        {"id": 1, "n_ctx": 131072, "is_processing": false, "n_prompt_tokens": 100}
+    ]);
+    apply_slots_json(&mut stats, &slots).unwrap();
+    assert_eq!(stats.context_used, None);
+    assert_eq!(stats.context_size, 131072);
+    assert_eq!(stats.context_slot_id, Some(0));
+    assert_eq!(stats.slot_overview[0].context_used, None);
+    assert_eq!(stats.slot_overview[1].context_used, Some(100));
+}
+
+#[test]
+fn occupancy_above_props_fallback_capacity_is_unknown() {
+    let mut stats = LlmStats {
+        context_size: 4096,
+        ..Default::default()
+    };
+    let slots = json!([{"id": 0, "is_processing": true, "n_prompt_tokens": 5000}]);
+    apply_slots_json(&mut stats, &slots).unwrap();
+    assert_eq!(stats.context_used, None);
+    assert_eq!(stats.context_size, 4096);
+}
+
+#[test]
 fn slot_missing_n_ctx_keeps_props_context_size() {
     let mut stats = LlmStats {
         context_size: 4096,

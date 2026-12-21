@@ -466,14 +466,16 @@ fn finish_workers(
     // never hold the process open indefinitely (the OS reclaims it on exit).
     let llm_join = join_bounded(llm_worker, "LLM monitoring", Duration::from_secs(5));
     let fast_join = join_bounded(fast_worker, "fast monitoring", Duration::from_secs(5));
-    // Remote GPU workers stop within ~100 ms (an SSH child is killed); a
-    // wedged one is only reported, never allowed to fail the shutdown.
+    // SSH observes stop quickly; an in-progress HTTP request may need its
+    // full three-second timeout. Retain the first failure but join every worker.
+    let mut remote_join = Ok(());
     for worker in remote_workers {
-        let _ = join_bounded(worker, "remote GPU", Duration::from_secs(2));
+        let result = join_bounded(worker, "remote GPU", Duration::from_secs(4));
+        remote_join = remote_join.and(result);
     }
     // Preserve the original loop error after all cleanup has been attempted.
     loop_result?;
-    llm_join.and(fast_join)?;
+    llm_join.and(fast_join).and(remote_join)?;
     Ok(())
 }
 

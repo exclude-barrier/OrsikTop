@@ -359,7 +359,8 @@ fn server_list_add_persists_and_round_trips() {
 
     // Real persistence round-trip through the atomic config writer.
     crate::config::save_to_path(&path, &saved).unwrap();
-    let loaded = crate::config::load_from_path(&path).unwrap();
+    let (loaded, warning) = crate::config::load_from_path(&path).unwrap();
+    assert!(warning.is_none());
     assert_eq!(loaded.server.as_deref(), Some("http://127.0.0.1:8080"));
     assert_eq!(loaded.servers, saved.servers);
 

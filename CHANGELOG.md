@@ -35,6 +35,16 @@ All notable changes to OrsikTop will be documented here.
   grouping unrelated GPUs under one empty UUID.
 - Sample diagnostic rates over a counter interval.
 
+- SGLang: deduplicate identical scheduler series and reject conflicting or
+  negative aggregate observations without reporting partial totals.
+- Strata: preserve known session identity through missing timestamps.
+- Reject slot context occupancy above reported capacity and keep the active
+  slot selected when its occupancy is unavailable.
+- vLLM: retain engines with invalid metric values so incomplete aggregates
+  remain unavailable.
+- Report remote GPU shutdown failures; warn on malformed GPU-source JSON
+  without echoing credentials or discarding valid settings.
+
 ### Changed
 
 - Consolidate validation guidance, prioritize the actionable engineering
