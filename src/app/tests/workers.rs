@@ -1302,5 +1302,8 @@ fn remote_gpu_worker_panic_is_reported_at_shutdown() {
         vec![thread::spawn(|| panic!("remote failure"))],
     );
     assert!(stop.load(Ordering::Relaxed));
-    assert_eq!(result.unwrap_err().to_string(), "remote GPU worker panicked");
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "remote GPU worker panicked"
+    );
 }
