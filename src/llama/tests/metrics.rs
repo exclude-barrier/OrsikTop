@@ -282,6 +282,38 @@ fn counter_delta_handles_counter_reset() {
 }
 
 #[test]
+fn aggregate_metrics_reject_negative_and_conflicting_values() {
+    let names = ["primary", "alias"];
+    for payload in [
+        "primary -1\nalias 42",
+        "primary 12\nprimary 13",
+        "primary 12\nprimary -1",
+    ] {
+        assert_eq!(pick_metric_opt(&parse_prometheus(payload), &names), None);
+    }
+    assert_eq!(
+        pick_metric_opt(&parse_prometheus("primary 0\nprimary 0"), &names),
+        Some(0.0)
+    );
+    assert_eq!(
+        pick_metric_opt(&parse_prometheus("alias 42"), &names),
+        Some(42.0)
+    );
+}
+
+#[test]
+fn throughput_rejects_negative_counters_and_invalid_intervals() {
+    assert_eq!(counter_delta_opt(10.0, -100.0), None);
+    assert_eq!(counter_delta_opt(-1.0, -2.0), None);
+    assert_eq!(average_over_seconds(Some(-1.0), Some(1.0)), None);
+    assert_eq!(average_over_seconds(Some(f64::MAX), Some(0.1)), None);
+    for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(counter_rate(Some(10.0), Some(5.0), seconds), None);
+    }
+    assert_eq!(counter_rate(Some(f64::MAX), Some(0.0), 0.1), None);
+}
+
+#[test]
 fn derives_live_context_from_slots_fixture() {
     let mut stats = LlmStats {
         context_size: 4096,

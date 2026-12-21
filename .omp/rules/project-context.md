@@ -85,7 +85,8 @@ accounts, browsers, or daemons.
 - Focus: local llama.cpp processes, low monitoring overhead, compact
   terminal UI. No LAN discovery — auto-discovery stays local `/proc` process
   discovery.
-- No `nvidia-smi` polling; NVIDIA goes through the NVML API directly.
+- Local NVIDIA telemetry uses NVML directly; opt-in remote SSH sources stream
+  `nvidia-smi` on the remote host only.
 - GPU widget stays compact. Refresh interval stays directly adjustable with
   [-] / [+] and the keyboard.
 - Preserve existing behavior and code style unless a change is justified.
@@ -109,8 +110,8 @@ accounts, browsers, or daemons.
 - Validate after change groups:
   `cargo fmt --all -- --check`, `cargo check --all-targets --locked`,
   `cargo clippy --all-targets --locked -- -D warnings`,
-  `cargo test --all-targets --locked`. The test gate is pinned at **618**
-  (609 run + 9 ignored); do not lower the count without an explicit decision.
+  `cargo test --all-targets --locked`. Follow the single test-count rule in
+  `docs/DEVELOPMENT.md#validation`.
   Release scripts also have a standard-library Python gate:
   `python3 -B -m unittest discover -s scripts/tests -v`.
 - Small, isolated, reviewable commits on the existing branch. No push

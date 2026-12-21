@@ -29,6 +29,29 @@ Progress and the exact resume point live in
 [`ENGINEERING_BACKLOG_PROGRESS.md`](ENGINEERING_BACKLOG_PROGRESS.md): which items
 are closed, with which commit, and what was verified for each.
 
+## Current triage (2026-12-21)
+
+The sections below preserve the original audit. The following table supersedes
+its execution order. Prioritize correctness and real-world evidence; an old
+finding is not authorization for a speculative rewrite.
+
+| Item | Current decision |
+| --- | --- |
+| A1 | Targeted identity/cache correctness fix first. Bundle registry state when another change actually needs it; no wholesale loop rewrite. |
+| A2, A3 | Deferred until a concrete UI or NVML regression needs the seam. |
+| B1, B2 | Open: real hardware and inference. Use the existing [hardware matrix](HARDWARE_TEST_MATRIX.md), [live backend check](LIVE_BACKEND_CHECK.md) and [remote GPU instructions](USAGE.md#remote-gpus). |
+| B3 | Keep bounded shutdown and explicit errors; no automatic restart without observed need. |
+| C1 | Keep documented downgrade limitation and legacy reader. |
+| C2 | Keep sysinfo and the CI-verified MSRV; native Windows also uses sysinfo. |
+| C3 | Single validation rule in [DEVELOPMENT.md](DEVELOPMENT.md#validation). |
+| D1 | [Documentation index](README.md); keep historical stage file paths stable to avoid breaking links. |
+| D2 | Done (historical evidence below). |
+
+Recent fixes cover invalid and conflicting aggregate metrics, remote GPU
+history gaps, two-sample throughput diagnostics, and stale stats after
+a known server identity change. Real long-context and remote GPU checks
+are still open; fixture coverage alone is not live verification.
+
 ## Baseline at registration
 
 | Metric | Value |
@@ -226,7 +249,7 @@ message strings changed — no fixture value, assertion or test name moved.
 
 ---
 
-## Execution order and log
+## Historical execution order and log
 
 Executed lowest-risk-first so the gate stays green at every step. Verification
 evidence per closed item is in the item section; commit hashes in

@@ -495,12 +495,26 @@ fn tps_text(value: Option<f64>) -> String {
 
 /// Live bounded llama probe (750 ms connect + 1200 ms total, see llama.rs).
 /// Only `run` calls this — `render` stays network-free and fixture-testable.
+/// A diagnostic rate from cumulative counters needs two samples from the
+/// same monitor. Offline servers and complete gauge-based samples need no
+/// second request; the interactive dashboard's polling is unchanged.
+fn sample_diagnostic_rates(monitor: &mut LlamaMonitor) -> LlmStats {
+    let stats = monitor.sample();
+    if stats.connected && (stats.prompt_tps.is_none() || stats.generation_tps.is_none()) {
+        std::thread::sleep(std::time::Duration::from_millis(
+            crate::domain::MIN_LLM_POLL_MS,
+        ));
+        return monitor.sample();
+    }
+    stats
+}
+
 fn probe_llama<S: crate::system::Sys>(sys: &S, auto_discovery: bool, server: Option<&str>) {
     let candidates = collect_candidates(sys, auto_discovery, server);
     let endpoint = select_endpoint(&candidates, DEFAULT_SERVER);
     match LlamaMonitor::new(&endpoint) {
         Ok(mut monitor) => {
-            let stats = monitor.sample();
+            let stats = sample_diagnostic_rates(&mut monitor);
             if stats.connected {
                 println!("{}", connected_probe_report(&stats));
             } else {
@@ -1027,6 +1041,37 @@ mod tests {
         assert!(!report.contains("watermark 0"), "{report}");
         assert!(!report.contains("rate"), "{report}");
         assert!(report.contains("context    : 1000/4096"), "{report}");
+    }
+
+    #[test]
+    fn diagnostic_samples_twice_to_measure_counter_rates() {
+        let backend = crate::testutil::spawn_backend(|path, n| {
+            if path.contains("/metrics") {
+                (
+                    200,
+                    "text/plain",
+                    format!(
+                        "llamacpp:prompt_tokens_total {}\nllamacpp:tokens_predicted_total {}\nllamacpp:requests_processing 1\n",
+                        100 + n * 50,
+                        20 + n * 10
+                    ),
+                )
+            } else {
+                (404, "text/plain", String::new())
+            }
+        });
+        let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+        let stats = sample_diagnostic_rates(&mut monitor);
+        assert!(stats.prompt_tps.is_some_and(|rate| rate > 0.0));
+        assert!(stats.generation_tps.is_some_and(|rate| rate > 0.0));
+        assert_eq!(
+            stats.prompt_rate_source,
+            Some(crate::llama::RateSource::MetricsDelta)
+        );
+        assert_eq!(
+            stats.generation_rate_source,
+            Some(crate::llama::RateSource::MetricsDelta)
+        );
     }
 
     #[test]

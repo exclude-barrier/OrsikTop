@@ -845,6 +845,51 @@ fn changed_identity_keys_detects_only_restarted_servers() {
 }
 
 #[test]
+fn restarted_server_drops_visible_stats_without_affecting_other_servers() {
+    let a = ServerSpec {
+        key: "a".to_string(),
+        endpoint: "http://a".to_string(),
+        identity: Some(ident(1, 1)),
+    };
+    let b = ServerSpec {
+        key: "b".to_string(),
+        endpoint: "http://b".to_string(),
+        identity: Some(ident(2, 1)),
+    };
+    let restarted = ServerSpec {
+        identity: Some(ident(1, 2)),
+        ..a.clone()
+    };
+    let stats = LlmStats {
+        connected: true,
+        model: "old model".to_string(),
+        ..Default::default()
+    };
+    let mut registry = BTreeMap::from([
+        ("a".to_string(), stats.clone()),
+        ("b".to_string(), stats.clone()),
+    ]);
+    let mut snapshot = DashboardSnapshot {
+        llm: stats,
+        ..Default::default()
+    };
+    let mut ui_state = UiState::default();
+
+    crate::app::server::invalidate_restarted_servers(
+        &[a, b.clone()],
+        &[restarted, b],
+        &mut registry,
+        "a",
+        &mut snapshot,
+        &mut ui_state,
+    );
+    assert!(!registry.contains_key("a"));
+    assert!(registry["b"].connected);
+    assert!(!snapshot.llm.connected);
+    assert_ne!(snapshot.llm.model, "old model");
+}
+
+#[test]
 fn rebuilding_poll_slots_never_waits_for_an_inflight_monitor() {
     use std::sync::Arc;
     let spec = ServerSpec {

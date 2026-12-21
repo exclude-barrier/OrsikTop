@@ -84,8 +84,11 @@ impl UiState {
 
     /// Extend the utilization trend of every GPU of a remote source after a
     /// new sample (or mark a gap when the source failed).
-    pub(crate) fn push_remote_gpu_sample(&mut self, host: &crate::remote_gpu::RemoteGpuHost) {
-        let now = Instant::now();
+    pub(crate) fn push_remote_gpu_sample(
+        &mut self,
+        host: &crate::remote_gpu::RemoteGpuHost,
+        now: Instant,
+    ) {
         let prefix = format!("{}|", host.key);
         if host.gpus.is_empty() {
             for (_, history) in self
@@ -114,6 +117,27 @@ impl UiState {
                 None => history::mark_history_gap(history, now),
             }
         }
+    }
+
+    /// Expire a silent source and break its history at the stale deadline,
+    /// even if the UI was stalled until a fresh update arrived.
+    pub(crate) fn expire_remote_gpu(
+        &mut self,
+        host: &mut crate::remote_gpu::RemoteGpuHost,
+        now: Instant,
+        max_age_ms: u64,
+    ) -> bool {
+        let was_live = host.is_live();
+        host.expire(now, max_age_ms);
+        if was_live && !host.is_live() {
+            let gap_at = host
+                .updated
+                .and_then(|at| at.checked_add(std::time::Duration::from_millis(max_age_ms)))
+                .unwrap_or(now);
+            self.push_remote_gpu_sample(host, gap_at);
+            return true;
+        }
+        false
     }
 
     /// The selector pinned by a click at `(x, y)` on a GPU table row.
