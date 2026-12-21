@@ -14,6 +14,7 @@ pub(crate) struct SglangMetrics {
     pub model: Option<String>,
     pub context_capacity: Option<u64>,
     pub prefill_tokens: PrefillCounters,
+    pub prefill_realtime: bool,
     pub decode_tps: Option<f64>,
     pub spec_enabled: bool,
     pub spec_batch_acceptance_pct: Option<f64>,
@@ -70,6 +71,8 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     let mut models = std::collections::BTreeSet::new();
     let mut capacities = std::collections::BTreeSet::new();
     let mut prefill_valid = true;
+    let mut realtime_prefill_valid = true;
+    let mut realtime_prefill = PrefillCounters::new();
     let mut decode_valid = true;
     let mut spec_valid = true;
     let mut ranks = BTreeMap::<_, SchedulerRank>::new();
@@ -86,6 +89,19 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
         }
         if sample.value < 0.0 {
             continue;
+        }
+        // Some SGLang releases expose computed live prefill tokens only as
+        // realtime_tokens_total. Keep the two sources separate; switching
+        // source changes the series identity and resets the rate baseline.
+        if sample.name == "sglang:realtime_tokens_total"
+            && metric_label(sample, "mode").as_deref() == Some("prefill_compute")
+            && is_primary_parallel_rank(sample)
+        {
+            if let Some(series) = metric_series(sample) {
+                realtime_prefill_valid &= realtime_prefill.insert(series, sample.value).is_none();
+            } else {
+                realtime_prefill_valid = false;
+            }
         }
         if batch.collect(sample) {
             continue;
@@ -145,7 +161,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
             "sglang:cached_tokens_total" => "llamacpp:prompt_tokens_cached_total",
             "sglang:generation_tokens_total" => "llamacpp:tokens_predicted_total",
             "sglang:prefill_effective_tokens_total" => {
-                if metric_label(sample, "mode").as_deref() == Some("input") {
+                if metric_label(sample, "mode").as_deref() == Some("input")
+                    && is_primary_parallel_rank(sample)
+                {
                     if let Some(series) = metric_series(sample) {
                         prefill_valid &=
                             sglang.prefill_tokens.insert(series, sample.value).is_none();
@@ -192,6 +210,9 @@ pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<SglangMetrics
     };
     if !prefill_valid {
         sglang.prefill_tokens.clear();
+    } else if sglang.prefill_tokens.is_empty() && realtime_prefill_valid {
+        sglang.prefill_realtime = !realtime_prefill.is_empty();
+        sglang.prefill_tokens = realtime_prefill;
     }
     if decode_valid {
         let reported = ranks
@@ -290,9 +311,11 @@ impl BatchAccumulator {
     }
 
     fn finish(self) -> BatchTelemetry {
-        let total = |map: &BTreeMap<_, f64>| {
-            (!self.duplicate && !map.is_empty()).then(|| map.values().sum::<f64>())
-        };
+        // Used and capacity must cover exactly the same rank identities.
+        let paired = !self.duplicate
+            && !self.kv_used.is_empty()
+            && self.kv_used.keys().eq(self.kv_capacity.keys());
+        let total = |map: &BTreeMap<_, f64>| paired.then(|| map.values().sum::<f64>());
         // Both the inter-token gaps and the generation counter advance while
         // requests run, so their ratio is a per-request decode speed that
         // stays consistent under load. (End-to-end minus first-token latency
@@ -337,6 +360,35 @@ mod tests {
         let batch = parse(&text).batch;
         assert_eq!(batch.kv_used_tokens, Some(70667.0));
         assert_eq!(batch.kv_capacity_tokens, Some(889856.0));
+    }
+
+    #[test]
+    fn kv_pool_abstains_when_capacity_and_usage_cover_different_ranks() {
+        let text = "sglang:num_used_tokens{dp_rank=\"0\"} 100\n\
+                    sglang:max_total_num_tokens{dp_rank=\"1\"} 1000\n";
+        let batch = parse(text).batch;
+        assert_eq!(batch.kv_used_tokens, None);
+        assert_eq!(batch.kv_capacity_tokens, None);
+    }
+
+    #[test]
+    fn live_prefill_uses_realtime_compute_only_when_the_primary_series_is_absent() {
+        let fallback = format!(
+            "sglang:realtime_tokens_total{{{RANK0},mode=\"prefill_compute\"}} 100\n\
+             sglang:realtime_tokens_total{{{RANK0},mode=\"prefill_cache\"}} 900\n\
+             sglang:realtime_tokens_total{{{RANK1},mode=\"prefill_compute\"}} 100\n"
+        );
+        let counters = parse(&fallback).prefill_tokens;
+        assert_eq!(counters.values().copied().collect::<Vec<_>>(), vec![100.0]);
+        let both = fallback + "sglang:prefill_effective_tokens_total{mode=\"input\"} 200\n";
+        assert_eq!(
+            parse(&both)
+                .prefill_tokens
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![200.0]
+        );
     }
 
     #[test]

@@ -325,9 +325,32 @@ pub(super) fn draw_llm(
     } else {
         ("—".to_string(), MUTED)
     };
+    let prefill_mean = llm
+        .request_prefill_mean_tps
+        .filter(|_| llm.prompt_tps.is_none() && fresh);
+    let decode_label = if let Some(source) = llm.generation_rate_source.filter(|_| fresh) {
+        format!("DECODE {}", source.short_label())
+    } else {
+        "DECODE".to_string()
+    };
+    let prefill_label = if prefill_mean.is_some() {
+        "PP REQ AVG".to_string()
+    } else if let Some(source) = llm.prompt_rate_source.filter(|_| fresh) {
+        format!("PREFILL {}", source.short_label())
+    } else {
+        "PREFILL".to_string()
+    };
     let kpi_labels = Line::from(vec![
-        kpi_label("DECODE"),
-        kpi_label("PREFILL"),
+        kpi_label(if decode_label.len() < kpi_width {
+            &decode_label
+        } else {
+            "DECODE"
+        }),
+        kpi_label(if prefill_label.len() < kpi_width {
+            &prefill_label
+        } else {
+            "PREFILL"
+        }),
         kpi_label(if llm.context_is_kv_pool {
             "KV CACHE"
         } else {
@@ -385,7 +408,7 @@ pub(super) fn draw_llm(
         last_active_rate(&state.llm_history.decode),
     );
     kpi_values.extend(kpi_rate(
-        llm.prompt_tps,
+        llm.prompt_tps.or(prefill_mean),
         pp_active,
         last_active_rate(&state.llm_history.prefill),
     ));
@@ -781,6 +804,21 @@ pub(super) fn draw_llm_metrics_unavailable(
         context_line,
     ];
 
+    if llm.slots_available && !llm.reconnecting {
+        // Live rates may still be measured from /slots even when the lifetime
+        // counters in /metrics are unavailable.
+        for (label, rate) in [
+            (" PREFILL    ", llm.prompt_tps),
+            (" DECODE     ", llm.generation_tps),
+        ] {
+            if let Some(rate) = rate.filter(|rate| rate.is_finite() && *rate >= 0.0) {
+                lines.push(Line::from(vec![
+                    label_span(label),
+                    value_span(&format!("{} tok/s", compact_rate(rate)), WHITE),
+                ]));
+            }
+        }
+    }
     if llm.slots_available && llm.slot_count > 1 {
         if let Some(overview) =
             llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)

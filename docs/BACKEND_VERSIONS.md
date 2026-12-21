@@ -370,3 +370,10 @@ WSL2 3.0.5, Ubuntu 24.04; alle Backends liefen in WSL2.
 - `README.md` — „Supported stack" und der Backend-Abschnitt.
 - Code/Fixtures: `src/llama.rs`, `src/llama/{metrics,slots,props,speculative}.rs`,
   `src/strata.rs`, `src/ui/llm.rs`, `tests/fixtures/`.
+
+## Current live verification protocol
+
+See [live backend and long-context checks](LIVE_BACKEND_CHECK.md) for the
+repeatable four-backend matrix at 131072 and 262144 tokens. Existing captured
+fixtures remain historical evidence; a new release is not live-verified until
+the actual server build is tested.

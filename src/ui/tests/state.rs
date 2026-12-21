@@ -127,6 +127,24 @@ fn llm_history_skips_samples_without_metrics() {
 }
 
 #[test]
+fn llm_history_keeps_verified_slot_rates_when_metrics_are_unavailable() {
+    let mut state = UiState::default();
+    state.record_llm_sample(
+        "srv",
+        "srv",
+        &LlmStats {
+            connected: true,
+            slots_available: true,
+            prompt_tps: Some(1200.0),
+            generation_tps: None,
+            ..LlmStats::default()
+        },
+    );
+    assert_eq!(state.llm_history.prefill.back().unwrap().value, 1200.0);
+    assert!(state.llm_history.decode.is_empty());
+}
+
+#[test]
 fn per_server_histories_are_independent_and_survive_selection() {
     let mut state = UiState::default();
     // A accumulates while it is the selected server.

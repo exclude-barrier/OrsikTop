@@ -1,6 +1,9 @@
 //! vLLM V1 Prometheus telemetry. Rates use consecutive samples per engine.
 
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 use crate::batch::BatchTelemetry;
 use crate::llama::{metric_label, MetricSample};
@@ -40,15 +43,27 @@ pub(crate) struct VllmMetrics {
 impl VllmMetrics {
     pub(crate) fn normalize(samples: &mut Vec<MetricSample>) -> Option<Self> {
         let mut metrics = Self::default();
+        let mut conflicts = BTreeSet::new();
+        let mut capacity_conflicts = BTreeSet::new();
         for sample in samples.iter().filter(|sample| sample.value >= 0.0) {
             if sample.name == "vllm:cache_config_info" {
                 if let Some(capacity) = metric_label(sample, "kv_cache_size_tokens")
                     .and_then(|raw| raw.parse::<f64>().ok())
                     .filter(|value| value.is_finite() && *value >= 1.0)
                 {
-                    metrics
-                        .kv_capacity
-                        .insert(metric_label(sample, "engine"), capacity);
+                    let key = metric_label(sample, "engine");
+                    if !capacity_conflicts.contains(&key) {
+                        if metrics
+                            .kv_capacity
+                            .get(&key)
+                            .is_some_and(|old| *old != capacity)
+                        {
+                            metrics.kv_capacity.remove(&key);
+                            capacity_conflicts.insert(key);
+                        } else {
+                            metrics.kv_capacity.insert(key, capacity);
+                        }
+                    }
                 }
                 continue;
             }
@@ -78,10 +93,18 @@ impl VllmMetrics {
                 metric_label(sample, "model_name"),
                 metric_label(sample, "engine"),
             );
+            let series = (key.clone(), sample.name.clone());
             let observed = field(metrics.engines.entry(key).or_default());
-            // Ignore duplicate observations of the same engine instead of
-            // adding the same exporter series twice.
-            *observed = Some(observed.map_or(sample.value, |value| value.max(sample.value)));
+            // Identical duplicates are harmless, but conflicting observations
+            // cannot prove a single counter baseline. Do not select the max.
+            if !conflicts.contains(&series) {
+                if observed.is_some_and(|old| old != sample.value) {
+                    *observed = None;
+                    conflicts.insert(series);
+                } else {
+                    *observed = Some(sample.value);
+                }
+            }
         }
         let first = metrics.engines.keys().next()?;
         metrics.model = first
@@ -133,7 +156,10 @@ impl VllmMetrics {
                 .filter(|value| value.is_finite())
         };
         let kv_capacity = |engine: &Option<String>| self.kv_capacity.get(engine).copied();
-        let (kv_used_tokens, kv_capacity_tokens) = if self.engines.is_empty() {
+        let unique_pool_ids: BTreeSet<_> = self.engines.keys().map(|(_, engine)| engine).collect();
+        let (kv_used_tokens, kv_capacity_tokens) = if self.engines.is_empty()
+            || unique_pool_ids.len() != self.engines.len()
+        {
             (None, None)
         } else {
             (
@@ -238,6 +264,32 @@ mod tests {
         assert_eq!(batch.prefill_seconds, Some(1.5));
         assert_eq!(batch.decode_tokens, Some(2400.0));
         assert_eq!(batch.decode_seconds, Some(24.0));
+    }
+
+    #[test]
+    fn conflicting_engine_counters_do_not_create_a_rate() {
+        let parse = |text| VllmMetrics::normalize(&mut parse_prometheus(text)).unwrap();
+        let previous = parse("vllm:generation_tokens_total{engine=\"0\"} 10");
+        let current = parse(concat!(
+            "vllm:generation_tokens_total{engine=\"0\"} 20\n",
+            "vllm:generation_tokens_total{engine=\"0\"} 1000\n",
+            "vllm:generation_tokens_total{engine=\"0\"} 20"
+        ));
+        let at = Instant::now();
+        let later = at + std::time::Duration::from_secs(1);
+        let rates = current.live_rates(later, Some(&(at, previous)));
+        assert_eq!(rates, (None, None));
+    }
+
+    #[test]
+    fn multiple_models_cannot_double_count_one_kv_pool() {
+        let text = engine_lines("0", 0.25, 1.0)
+            + "vllm:kv_cache_usage_perc{engine=\"0\",model_name=\"other\"} 0.25\n";
+        let batch = VllmMetrics::normalize(&mut parse_prometheus(&text))
+            .unwrap()
+            .batch();
+        assert_eq!(batch.kv_used_tokens, None);
+        assert_eq!(batch.kv_capacity_tokens, None);
     }
 
     #[test]

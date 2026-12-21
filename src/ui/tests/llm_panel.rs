@@ -948,6 +948,24 @@ fn metrics_unavailable_panel_with_slots_keeps_context_unknown() {
 }
 
 #[test]
+fn metrics_unavailable_panel_shows_live_slot_prefill() {
+    let llm = LlmStats {
+        connected: true,
+        slots_available: true,
+        prompt_tps: Some(125.0),
+        error: "/metrics disabled; start llama.cpp with --metrics".to_string(),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 90, 12);
+    assert!(text.contains("METRICS"), "{text}");
+    assert!(
+        text.contains("PREFILL") && text.contains("125 tok/s"),
+        "{text}"
+    );
+    assert!(!text.contains("DECODE"), "{text}");
+}
+
+#[test]
 fn metrics_unavailable_panel_never_claims_the_server_is_offline() {
     // A transient /metrics transport failure while /slots answers must not
     // render the contradictory pair LINK ONLINE + "LLAMA SERVER OFFLINE".
@@ -1337,4 +1355,42 @@ fn wide_panel_puts_mtp_spec_sample_link_beside_the_table() {
     // Mockup A has no SLOTS row: the count is in the title.
     assert!(!text.contains("SLOTS"), "{text}");
     assert!(text.contains("slot 1/1"), "{text}");
+}
+
+#[test]
+fn strata_request_mean_is_labeled_and_never_reported_as_live_rate() {
+    let llm = LlmStats {
+        connected: true,
+        metrics_available: true,
+        strata_phase: Some(crate::strata::StrataPhase::Reading),
+        request_prefill_mean_tps: Some(123.0),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 100, 14);
+    assert!(text.contains("PP REQ AVG"), "{text}");
+    assert!(text.contains("123.0 tok/s"), "{text}");
+    let live = LlmStats {
+        prompt_tps: Some(150.0),
+        ..llm
+    };
+    let text = render_llm_panel(&live, 100, 14);
+    assert!(!text.contains("PP REQ AVG"), "{text}");
+    assert!(text.contains("150.0 tok/s"), "{text}");
+}
+
+#[test]
+fn live_rate_sources_are_shown_without_relabeling_request_mean() {
+    use crate::llama::RateSource;
+    let llm = LlmStats {
+        connected: true,
+        metrics_available: true,
+        prompt_tps: Some(200.0),
+        generation_tps: Some(20.0),
+        prompt_rate_source: Some(RateSource::SlotDelta),
+        generation_rate_source: Some(RateSource::StrataWindow),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 100, 14);
+    assert!(text.contains("PREFILL SLOT"), "{text}");
+    assert!(text.contains("DECODE WIN"), "{text}");
 }
