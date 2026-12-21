@@ -18,7 +18,9 @@ use metrics::{
 pub(crate) use prometheus::parse_prometheus;
 pub(crate) use prometheus::{metric_label, metric_series, MetricSample};
 use props::{json_string, json_u64_path, model_display_name, sanitize_error_text};
-use slots::{apply_slots_json, choose_live_throughput, completion_split, slot_delta_tps};
+#[cfg(test)]
+use slots::choose_live_throughput;
+use slots::{apply_slots_json, completion_split, slot_delta_tps};
 use speculative::{
     apply_local_spec_fallback, local_speculative_process_config, speculative_config,
 };
@@ -54,6 +56,71 @@ const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 /// real model, so display paths that have a better label (e.g. the endpoint)
 /// must treat it as "no model known".
 pub(crate) const UNKNOWN_MODEL_LABEL: &str = "llama.cpp model";
+
+/// Provenance of a rate, kept separately from request and lifetime averages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateSource {
+    SlotDelta,
+    MetricsDelta,
+    StrataWindow,
+    SglangEffective,
+    SglangRealtime,
+    SglangGauge,
+    VllmCompute,
+    VllmGenerated,
+}
+
+impl RateSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SlotDelta => "/slots delta",
+            Self::MetricsDelta => "/metrics delta",
+            Self::StrataWindow => "Strata live.tok_s",
+            Self::SglangEffective => "SGLang effective input delta",
+            Self::SglangRealtime => "SGLang realtime compute delta",
+            Self::SglangGauge => "SGLang gen_throughput",
+            Self::VllmCompute => "vLLM local_compute delta",
+            Self::VllmGenerated => "vLLM generation delta",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::SlotDelta => "SLOT",
+            Self::StrataWindow => "WIN",
+            Self::SglangGauge => "GAUGE",
+            _ => "DELTA",
+        }
+    }
+}
+
+/// A candidate rate paired with its source. Missing values carry no source.
+#[derive(Clone, Copy)]
+struct LiveRate(Option<f64>, RateSource);
+
+impl LiveRate {
+    fn or(self, fallback: Self) -> Self {
+        if self.0.is_some() {
+            self
+        } else {
+            fallback
+        }
+    }
+
+    fn from_slots_and_metrics(
+        slots: (Option<f64>, Option<f64>),
+        metrics: (Option<f64>, Option<f64>),
+    ) -> (Self, Self) {
+        let select = |slot, metric| {
+            Self(slot, RateSource::SlotDelta).or(Self(metric, RateSource::MetricsDelta))
+        };
+        (select(slots.0, metrics.0), select(slots.1, metrics.1))
+    }
+
+    fn source(self) -> Option<RateSource> {
+        self.0.map(|_| self.1)
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct LlmStats {
@@ -122,7 +189,11 @@ pub struct LlmStats {
     pub prompt_seconds_total: Option<f64>,
     pub generation_seconds_total: Option<f64>,
     pub prompt_tps: Option<f64>,
+    pub prompt_rate_source: Option<RateSource>,
+    /// Backend-reported mean speed for the active request, never a live rate.
+    pub request_prefill_mean_tps: Option<f64>,
     pub generation_tps: Option<f64>,
+    pub generation_rate_source: Option<RateSource>,
     pub prompt_avg_tps: Option<f64>,
     pub generation_avg_tps: Option<f64>,
     pub active_requests: Option<f64>,
@@ -149,6 +220,15 @@ pub struct LlmStats {
     pub error: String,
 }
 
+impl LlmStats {
+    fn set_live_rates(&mut self, prompt: LiveRate, generation: LiveRate) {
+        self.prompt_tps = prompt.0;
+        self.prompt_rate_source = prompt.source();
+        self.generation_tps = generation.0;
+        self.generation_rate_source = generation.source();
+    }
+}
+
 /// Classify a server's activity phase from its own telemetry using the shared
 /// heuristic: a server-reported Strata phase is authoritative, otherwise the
 /// live rates and slot activity decide. `Idle` requires positive evidence of
@@ -159,11 +239,19 @@ pub struct LlmStats {
 /// "offline" from the activity phase use [`activity_phase`]; the
 /// selected-server panel is only drawn with phases while connected.
 pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
-    let strata_phase = llm.strata_phase;
-    let generating = strata_phase == Some(crate::strata::StrataPhase::Generating)
-        || llm.generation_tps.is_some_and(|value| value > 0.05);
-    let reading = strata_phase == Some(crate::strata::StrataPhase::Reading)
-        || llm.prompt_tps.is_some_and(|value| value > 0.05);
+    use crate::{domain::ActivityPhase, strata::StrataPhase};
+    if let Some(phase) = llm.strata_phase {
+        return match phase {
+            StrataPhase::Reading => ActivityPhase::Prefill,
+            StrataPhase::Generating => ActivityPhase::Generating,
+            StrataPhase::Idle if llm.deferred_requests.is_some_and(|value| value > 0.0) => {
+                ActivityPhase::Queued
+            }
+            StrataPhase::Idle => ActivityPhase::Idle,
+        };
+    }
+    let generating = llm.generation_tps.is_some_and(|value| value > 0.05);
+    let reading = llm.prompt_tps.is_some_and(|value| value > 0.05);
     if generating {
         crate::domain::ActivityPhase::Generating
     } else if reading {
@@ -172,10 +260,7 @@ pub(crate) fn classify_phase(llm: &LlmStats) -> crate::domain::ActivityPhase {
         crate::domain::ActivityPhase::Processing
     } else if llm.deferred_requests.is_some_and(|value| value > 0.0) {
         crate::domain::ActivityPhase::Queued
-    } else if strata_phase == Some(crate::strata::StrataPhase::Idle)
-        || (llm.slots_available && llm.unknown_slots == 0)
-        || llm.active_requests == Some(0.0)
-    {
+    } else if (llm.slots_available && llm.unknown_slots == 0) || llm.active_requests == Some(0.0) {
         crate::domain::ActivityPhase::Idle
     } else {
         crate::domain::ActivityPhase::Unknown

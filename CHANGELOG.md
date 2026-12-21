@@ -10,6 +10,17 @@ All notable changes to OrsikTop will be documented here.
 - **VRAM per server.** The server strip and the selector show the VRAM of each server's box: this machine's GPUs for local servers, the remote source for remote ones.
 - **REMOTE GPUs table.** Selecting a remote server with a source adds a table of that host's GPUs (utilization, VRAM, power, temperature, trend) above the GPU panels; a failing source shows its error there.
 - `orsiktop diag` samples each remote GPU source once.
+- Show verified live rate sources separately from request means and lifetime averages; add opt-in real-server long-context checks.
+
+### Fixed
+
+- Remote GPU: bound SSH output and update queues, reconnect on silent or closed streams, sanitize external display text and reject implausible GPU readings.
+- Strata: preserve measured slot prefill rates; label the active request's prefill mean separately, honor the server-reported phase, and reject negative or incorrectly scoped counters.
+- llama.cpp: retain the prompt chunk baseline when decode counters are absent; reset slot baselines when the backend or Strata session changes.
+- SGLang: support the explicit realtime computed-token counter as a prefill fallback and reject mismatched KV pool rank sets.
+- vLLM: reject conflicting duplicate engine readings and avoid counting a shared KV pool once per model.
+
+- Short PREFILL and DECODE bursts remain visible in history graphs even when a subsequent zero falls within the same display column. Verified slot-derived live rates stay visible if the independent /metrics endpoint is unavailable.
 
 ## [0.8.0] - 2026-12-18
 

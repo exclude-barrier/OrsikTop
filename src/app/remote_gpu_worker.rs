@@ -4,12 +4,12 @@
 //! reads its streamed CSV lines; when the connection drops it is restarted
 //! with a growing back-off. An exporter source is polled over HTTP on the
 //! refresh cadence. Both publish [`RemoteGpuUpdate`]s to the app loop and
-//! stop within ~100 ms of `stop` being set (the SSH child is killed).
+//! check for shutdown regularly (SSH is killed; HTTP has a bounded timeout).
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,13 +25,45 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const MAX_EXPORTER_BYTES: u64 = 4 * 1024 * 1024;
 /// Longest error text kept from `ssh`/`nvidia-smi` output.
 const MAX_ERROR_CHARS: usize = 160;
+const MAX_SSH_LINE_BYTES: u64 = 8192;
+const SSH_LINE_QUEUE: usize = 64;
+type UpdateSender = super::SnapshotSender<(Instant, RemoteGpuUpdate)>;
+
+fn publish(tx: &UpdateSender, update: RemoteGpuUpdate) -> bool {
+    tx.send_latest((Instant::now(), update)).is_ok()
+}
+
+/// Never allocate an unbounded line from an external SSH process. An
+/// oversized line terminates the reader and triggers a stream reconnect.
+fn read_ssh_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    let len = reader
+        .take(MAX_SSH_LINE_BYTES + 1)
+        .read_until(b'\n', &mut bytes)?;
+    if len == 0 {
+        return Ok(None);
+    }
+    if len as u64 > MAX_SSH_LINE_BYTES {
+        return Err(std::io::Error::other("SSH line exceeds limit"));
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn read_probe_output(reader: impl Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_EXPORTER_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_EXPORTER_BYTES {
+        return Err(std::io::Error::other("SSH output exceeds limit"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
 
 /// Start one worker per source.
 pub(super) fn spawn_remote_gpu_workers(
     sources: &[RemoteGpuSource],
     refresh_ms: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    tx: Sender<RemoteGpuUpdate>,
+    tx: UpdateSender,
 ) -> Vec<thread::JoinHandle<()>> {
     sources
         .iter()
@@ -62,7 +94,9 @@ fn sleep_unless_stopped(stop: &AtomicBool, duration: Duration) -> bool {
         if stop.load(Ordering::Relaxed) {
             return true;
         }
-        thread::sleep(Duration::from_millis(25).min(deadline - Instant::now()));
+        thread::sleep(
+            Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
     stop.load(Ordering::Relaxed)
 }
@@ -72,14 +106,10 @@ fn interval(refresh_ms: &AtomicU64) -> Duration {
 }
 
 fn truncate(text: &str) -> String {
-    let text = crate::redact::redact_urls(text.trim());
-    if text.chars().count() > MAX_ERROR_CHARS {
-        let mut cut: String = text.chars().take(MAX_ERROR_CHARS - 1).collect();
-        cut.push('…');
-        cut
-    } else {
-        text
-    }
+    crate::redact::sanitize_display_text(
+        &crate::redact::redact_urls(text.trim()),
+        MAX_ERROR_CHARS - 1,
+    )
 }
 
 fn run_exporter(
@@ -87,7 +117,7 @@ fn run_exporter(
     url: &str,
     refresh_ms: &AtomicU64,
     stop: &AtomicBool,
-    tx: &Sender<RemoteGpuUpdate>,
+    tx: &UpdateSender,
 ) {
     let client = match reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_millis(1_500))
@@ -97,11 +127,14 @@ fn run_exporter(
     {
         Ok(client) => client,
         Err(err) => {
-            let _ = tx.send(RemoteGpuUpdate {
-                key: key.to_string(),
-                gpus: Vec::new(),
-                error: truncate(&format!("HTTP client: {err}")),
-            });
+            let _ = publish(
+                tx,
+                RemoteGpuUpdate {
+                    key: key.to_string(),
+                    gpus: Vec::new(),
+                    error: truncate(&format!("HTTP client: {err}")),
+                },
+            );
             return;
         }
     };
@@ -119,7 +152,7 @@ fn run_exporter(
                 error,
             },
         };
-        if tx.send(update).is_err() {
+        if !publish(tx, update) {
             return;
         }
         let wait = interval(refresh_ms).saturating_sub(started.elapsed());
@@ -136,7 +169,7 @@ fn fetch_exporter(
     let response = client
         .get(url)
         .send()
-        .map_err(crate::redact::describe_reqwest_error)?;
+        .map_err(|err| truncate(&crate::redact::describe_reqwest_error(err)))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("exporter answered HTTP {}", status.as_u16()));
@@ -187,15 +220,17 @@ fn run_ssh(
     port: Option<u16>,
     refresh_ms: &AtomicU64,
     stop: &AtomicBool,
-    tx: &Sender<RemoteGpuUpdate>,
+    tx: &UpdateSender,
 ) {
     let send_error = |error: String| {
-        tx.send(RemoteGpuUpdate {
-            key: key.to_string(),
-            gpus: Vec::new(),
-            error,
-        })
-        .is_ok()
+        publish(
+            tx,
+            RemoteGpuUpdate {
+                key: key.to_string(),
+                gpus: Vec::new(),
+                error,
+            },
+        )
     };
     let mut backoff = BACKOFF_MIN;
     while !stop.load(Ordering::Relaxed) {
@@ -223,17 +258,19 @@ fn run_ssh(
         let stderr_reader = child.stderr.take().map(|stderr| {
             let tail = Arc::clone(&stderr_tail);
             thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some(line)) = read_ssh_line(&mut reader) {
                     if !line.trim().is_empty() {
                         *tail.lock().unwrap_or_else(|e| e.into_inner()) = truncate(&line);
                     }
                 }
             })
         });
-        let (line_tx, line_rx) = mpsc::channel::<String>();
+        let (line_tx, line_rx) = mpsc::sync_channel::<String>(SSH_LINE_QUEUE);
         if let Some(stdout) = child.stdout.take() {
             thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let mut reader = BufReader::new(stdout);
+                while let Ok(Some(line)) = read_ssh_line(&mut reader) {
                     if line_tx.send(line).is_err() {
                         break;
                     }
@@ -245,21 +282,32 @@ fn run_ssh(
         // Last stdout line that was not GPU data (`NVIDIA-SMI has failed…`).
         let mut stdout_noise = String::new();
         let mut restart = false;
+        let mut last_sample = Instant::now();
+        let stale_after = (stream_interval * 5).max(Duration::from_secs(15));
         loop {
             if stop.load(Ordering::Relaxed) {
                 stop_child(&mut child);
                 return;
             }
+            if interval(refresh_ms) != stream_interval {
+                restart = true;
+                break;
+            }
+            if last_sample.elapsed() >= stale_after {
+                stdout_noise = "no complete GPU sample before timeout".to_string();
+                break;
+            }
             match line_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => match batcher.push_line(&line) {
                     Some(gpus) => {
                         backoff = BACKOFF_MIN;
+                        last_sample = Instant::now();
                         let update = RemoteGpuUpdate {
                             key: key.to_string(),
                             gpus,
                             error: String::new(),
                         };
-                        if tx.send(update).is_err() {
+                        if !publish(tx, update) {
                             stop_child(&mut child);
                             return;
                         }
@@ -272,27 +320,22 @@ fn run_ssh(
                         }
                     }
                 },
-                Err(RecvTimeoutError::Timeout) => {
-                    if interval(refresh_ms) != stream_interval {
-                        restart = true;
-                        stop_child(&mut child);
-                        break;
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        // stdout EOF does not prove that ssh exited. Never block waiting
+        // for an active child or a pipe inherited by a proxy subprocess.
+        let status = child.try_wait();
+        stop_child(&mut child);
+        drop(line_rx);
+        if let Some(reader) = stderr_reader.filter(|reader| reader.is_finished()) {
+            let _ = reader.join();
+        }
         if restart {
-            if let Some(reader) = stderr_reader {
-                let _ = reader.join();
-            }
             continue;
         }
 
-        let status = child.wait();
-        if let Some(reader) = stderr_reader {
-            let _ = reader.join();
-        }
         let tail = stderr_tail
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -303,7 +346,8 @@ fn run_ssh(
             stdout_noise
         } else {
             match status {
-                Ok(status) => format!("ssh exited ({status})"),
+                Ok(Some(status)) => format!("ssh exited ({status})"),
+                Ok(None) => "ssh stream closed".to_string(),
                 Err(err) => truncate(&format!("ssh failed: {err}")),
             }
         };
@@ -337,25 +381,19 @@ pub(crate) fn probe_source(
                 .map_err(|err| truncate(&format!("cannot start ssh: {err}")))?;
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
-            let out_reader = thread::spawn(move || {
-                let mut text = String::new();
-                if let Some(mut stdout) = stdout {
-                    let _ = stdout.read_to_string(&mut text);
-                }
-                text
+            let out_reader = thread::spawn(move || match stdout {
+                Some(stdout) => read_probe_output(stdout),
+                None => Ok(String::new()),
             });
-            let err_reader = thread::spawn(move || {
-                let mut text = String::new();
-                if let Some(mut stderr) = stderr {
-                    let _ = stderr.read_to_string(&mut text);
-                }
-                text
+            let err_reader = thread::spawn(move || match stderr {
+                Some(stderr) => read_probe_output(stderr),
+                None => Ok(String::new()),
             });
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => {
+                    Ok(Some(_)) if out_reader.is_finished() && err_reader.is_finished() => break,
+                    Ok(_) if Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(50))
                     }
                     _ => {
@@ -364,8 +402,14 @@ pub(crate) fn probe_source(
                     }
                 }
             }
-            let stdout = out_reader.join().unwrap_or_default();
-            let stderr = err_reader.join().unwrap_or_default();
+            let stdout = out_reader
+                .join()
+                .map_err(|_| "SSH stdout reader failed".to_string())?
+                .map_err(|err| truncate(&err.to_string()))?;
+            let stderr = err_reader
+                .join()
+                .map_err(|_| "SSH stderr reader failed".to_string())?
+                .map_err(|err| truncate(&err.to_string()))?;
             let mut batcher = SmiBatcher::default();
             let mut gpus = Vec::new();
             for line in stdout.lines() {
@@ -448,5 +492,75 @@ mod tests {
         let redacted = truncate("failed http://u:secret@host:1/?token=abc");
         assert!(!redacted.contains("secret"));
         assert!(!redacted.contains("abc"));
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ssh_line_reader_rejects_oversized_lines() {
+        let data = vec![b'x'; MAX_SSH_LINE_BYTES as usize + 1];
+        let mut reader = std::io::Cursor::new(data);
+        assert!(read_ssh_line(&mut reader).is_err());
+        let mut reader = std::io::Cursor::new(b"first\nsecond");
+        assert_eq!(
+            read_ssh_line(&mut reader).unwrap().as_deref(),
+            Some("first\n")
+        );
+        assert_eq!(
+            read_ssh_line(&mut reader).unwrap().as_deref(),
+            Some("second")
+        );
+        assert!(read_ssh_line(&mut reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn ssh_probe_output_is_bounded() {
+        let bytes = std::io::repeat(b'x').take(MAX_EXPORTER_BYTES + 1);
+        assert!(read_probe_output(bytes).is_err());
+    }
+
+    #[test]
+    fn remote_publish_keeps_latest_sample_in_bounded_queue() {
+        let (tx, rx) = super::super::snapshot_channel(1);
+        for n in 0..100 {
+            assert!(publish(
+                &tx,
+                RemoteGpuUpdate {
+                    key: n.to_string(),
+                    ..Default::default()
+                },
+            ));
+        }
+        assert_eq!(rx.try_recv().unwrap().1.key, "99");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closed_stdout_does_not_require_waiting_for_a_live_child() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exec 1>&-; exec sleep 30"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        assert!(read_ssh_line(&mut reader).unwrap().is_none());
+        assert!(child.try_wait().unwrap().is_none());
+        stop_child(&mut child);
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly configured real remote GPU host"]
+    fn live_remote_gpu_source() {
+        let raw = std::env::var("ORSIKTOP_LIVE_GPU_SOURCE").expect("set remote GPU source");
+        let source = crate::remote_gpu::parse_source(&raw).expect("invalid source");
+        let gpus = probe_source(&source).expect("remote GPU probe failed");
+        assert!(!gpus.is_empty());
+        assert!(gpus.iter().any(|gpu| gpu.memory_total_mib.is_some()));
+        println!("{}: {} GPUs", source.via(), gpus.len());
     }
 }

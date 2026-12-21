@@ -10,16 +10,17 @@ use reqwest::{blocking::Client, StatusCode};
 use serde_json::Value;
 
 use super::{
-    apply_local_spec_fallback, apply_slots_json, average_over_seconds, choose_live_throughput,
-    classify_backend, completion_split, counter_delta_opt, counter_rate, endpoint_is_loopback,
-    endpoint_url, fetch_json, fetch_raw, join_or, json_string, json_u64_path,
-    local_speculative_process_config, model_display_name, parse_metrics_body, pick_metric_opt,
-    sanitize_error_text, slot_delta_tps, speculative_config, CachedProps, JsonOutcome,
-    LlamaMonitor, LlmStats, LocalSpeculativeConfig, MetricsFormat, MetricsOutcome, ParsedMetrics,
-    PreviousMetricCounters, PreviousSlotCounters, SlotCounter, SpeculativeConfig,
-    LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH, SLOT_STALL_HOLD,
-    SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
+    apply_local_spec_fallback, apply_slots_json, average_over_seconds, classify_backend,
+    completion_split, counter_delta_opt, counter_rate, endpoint_is_loopback, endpoint_url,
+    fetch_json, fetch_raw, join_or, json_string, json_u64_path, local_speculative_process_config,
+    model_display_name, parse_metrics_body, pick_metric_opt, sanitize_error_text, slot_delta_tps,
+    speculative_config, CachedProps, JsonOutcome, LlamaMonitor, LlmStats, LocalSpeculativeConfig,
+    MetricsFormat, MetricsOutcome, ParsedMetrics, PreviousMetricCounters, PreviousSlotCounters,
+    SlotCounter, SpeculativeConfig, LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS, PROPS_REFRESH,
+    SLOT_STALL_HOLD, SPEC_ACCEPTANCE_HOLD, SPEC_REFRESH, UNKNOWN_MODEL_LABEL,
 };
+
+use super::{LiveRate, RateSource};
 
 impl LlamaMonitor {
     pub fn new(server: &str) -> Result<Self, reqwest::Error> {
@@ -287,21 +288,29 @@ impl LlamaMonitor {
         // A wire-format switch (llama.cpp ↔ Strata) or a Strata counter reset
         // (`totals.since` change) makes the stored baseline incomparable, so
         // drop it instead of diffing across implementations or a restart.
-        let format_changed =
-            self.last_metrics_format.is_some() && self.last_metrics_format != parsed.format;
+        // An unavailable metrics endpoint is not evidence that the backend
+        // changed. Preserve independent slot baselines through such an outage.
+        let current_format = parsed.format.filter(|_| stats.metrics_available);
+        let format_changed = self.last_metrics_format.is_some()
+            && current_format.is_some()
+            && self.last_metrics_format != current_format;
         let since_changed = parsed.format == Some(MetricsFormat::Strata)
             && parsed.strata_since.is_some()
             && self.last_strata_since.is_some()
             && parsed.strata_since != self.last_strata_since;
         if format_changed || since_changed {
             self.previous_metrics = PreviousMetricCounters::default();
+            self.previous_slots = PreviousSlotCounters::default();
+            self.finished_decode = None;
             self.sglang_prefill.clear();
-            if format_changed {
-                self.last_spec_acceptance_pct = None;
-                self.last_spec_acceptance_at = None;
-            }
+            self.last_spec_acceptance_pct = None;
+            self.last_spec_acceptance_at = None;
         }
-        self.last_metrics_format = parsed.format;
+        if current_format.is_some() {
+            self.last_metrics_format = current_format;
+        } else {
+            self.sglang_prefill.clear();
+        }
         if parsed.format == Some(MetricsFormat::Strata) {
             self.last_strata_since = parsed.strata_since;
         }
@@ -321,6 +330,7 @@ impl LlamaMonitor {
             self.generated_delta = None;
             (None, None)
         };
+        let mut slot_prompt_live = None;
         match (slots_outcome, slots_received_at) {
             (Some(slots), Some(at)) => {
                 // A formally successful /slots array is not enough: if its
@@ -334,17 +344,19 @@ impl LlamaMonitor {
                         .map(|split| (split, seconds))
                 });
                 let slot_live = self.update_live_slot_throughput(slots, at);
+                slot_prompt_live = slot_live.0;
                 let metric_live = (
                     metric_live.0,
                     self.reconcile_finished_decode(metric_live.1, split, at),
                 );
-                (stats.prompt_tps, stats.generation_tps) =
-                    choose_live_throughput(slot_live, metric_live);
+                let (prompt, generation) = LiveRate::from_slots_and_metrics(slot_live, metric_live);
+                stats.set_live_rates(prompt, generation);
             }
             _ => {
                 self.finished_decode = None;
-                (stats.prompt_tps, stats.generation_tps) =
-                    choose_live_throughput((None, None), metric_live);
+                let (prompt, generation) =
+                    LiveRate::from_slots_and_metrics((None, None), metric_live);
+                stats.set_live_rates(prompt, generation);
                 self.previous_slots = PreviousSlotCounters::default();
             }
         }
@@ -353,13 +365,20 @@ impl LlamaMonitor {
         // so counter deltas are not a live rate. Use Strata's authoritative
         // windowed decode rate while it explicitly reports `state=generating`;
         // otherwise report unavailable (`—`) rather than a stale or fabricated
-        // speed. Strata exposes no instantaneous prefill field (its
-        // `prefill_tok_s_mean` is a per-request mean), so the live prefill rate
-        // stays unavailable; the lifetime averages from `totals` are unaffected.
+        // speed. Only verified /slots deltas can supply live prefill. The
+        // separately reported per-request mean must not enter the live graph.
         if parsed.format == Some(MetricsFormat::Strata) {
             let live = strata_live.unwrap_or_default();
-            stats.prompt_tps = None;
-            stats.generation_tps = live.decode_tps;
+            use crate::strata::StrataPhase;
+            let prompt = match live.phase {
+                Some(StrataPhase::Reading | StrataPhase::Generating) => slot_prompt_live,
+                _ => None,
+            };
+            stats.request_prefill_mean_tps = live.request_prefill_mean_tps;
+            stats.set_live_rates(
+                LiveRate(prompt, RateSource::SlotDelta),
+                LiveRate(live.decode_tps, RateSource::StrataWindow),
+            );
             stats.strata_phase = live.phase;
             // Reuse the already-fetched /metrics for active request progress on
             // a version whose /slots carries no progress counters (Strata
@@ -388,8 +407,16 @@ impl LlamaMonitor {
             stats.spec_batch_acceptance_pct = sglang.spec_batch_acceptance_pct;
             sglang.batch.apply(&mut stats);
             // Completed-request totals are reported separately from live rates.
-            stats.prompt_tps = self.sglang_prefill_rate(sglang.prefill_tokens, at);
-            stats.generation_tps = sglang.decode_tps;
+            let source = if sglang.prefill_realtime {
+                RateSource::SglangRealtime
+            } else {
+                RateSource::SglangEffective
+            };
+            let prompt = self.sglang_prefill_rate(sglang.prefill_tokens, at);
+            stats.set_live_rates(
+                LiveRate(prompt, source),
+                LiveRate(sglang.decode_tps, RateSource::SglangGauge),
+            );
         }
 
         self.previous_vllm = match (parsed.vllm, metrics_received_at) {
@@ -402,8 +429,11 @@ impl LlamaMonitor {
                         );
                     }
                 }
-                (stats.prompt_tps, stats.generation_tps) =
-                    vllm.live_rates(at, self.previous_vllm.as_ref());
+                let (prompt, generation) = vllm.live_rates(at, self.previous_vllm.as_ref());
+                stats.set_live_rates(
+                    LiveRate(prompt, RateSource::VllmCompute),
+                    LiveRate(generation, RateSource::VllmGenerated),
+                );
                 vllm.batch().apply(&mut stats);
                 Some((at, vllm))
             }
@@ -709,7 +739,10 @@ impl LlamaMonitor {
                 // busy slot reports zero deltas between chunks. Keep the old
                 // baseline then: the next moving sample averages over the
                 // whole chunk instead of alternating 0 and a spike.
-                held = live == (Some(0.0), Some(0.0))
+                held = matches!(
+                    live,
+                    (Some(0.0), Some(0.0)) | (Some(0.0), None) | (None, Some(0.0))
+                ) && self.previous_slots.slots == slots
                     && elapsed < SLOT_STALL_HOLD
                     && slots.iter().any(|slot| slot.processing == Some(true));
                 live

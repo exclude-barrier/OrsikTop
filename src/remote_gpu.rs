@@ -107,6 +107,9 @@ pub(crate) fn parse_source(raw: &str) -> Result<RemoteGpuSource, String> {
                 .map(|(_, value)| normalize_host(&value))
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| url_host.clone());
+            if !is_safe_ssh_word(&host) {
+                return Err("ssh GPU source has an unsupported match host".to_string());
+            }
             // The label never carries the user name: it is shown in the TUI
             // and printed by `diag`, which users paste into bug reports.
             let label = match url.port() {
@@ -215,13 +218,53 @@ pub(crate) fn ssh_args(
     args
 }
 
+// Keep a remote host bounded even with corrupt or malicious exporter output.
+const MAX_REMOTE_GPUS: usize = 256;
+const MAX_GPU_MEMORY_MIB: f64 = 16.0 * 1024.0 * 1024.0;
+
+fn bounded(value: Option<f64>, max: f64) -> Option<f64> {
+    value.filter(|value| value.is_finite() && (0.0..=max).contains(value))
+}
+
+fn safe_text(value: &str) -> String {
+    crate::redact::sanitize_display_text(&crate::redact::redact_urls(value), 120)
+}
+
+/// Plausibility checks apply after units have been normalized. Outliers,
+/// including positive exporter error sentinels, are unavailable, not zero.
+fn validate_gpu(mut gpu: GpuStats) -> GpuStats {
+    gpu.utilization = bounded(gpu.utilization, 100.0);
+    gpu.memory_utilization = bounded(gpu.memory_utilization, 100.0);
+    gpu.fan_percent = bounded(gpu.fan_percent, 100.0);
+    gpu.temperature_c = bounded(gpu.temperature_c, 200.0);
+    gpu.power_w = bounded(gpu.power_w, 10_000.0);
+    gpu.power_limit_w = bounded(gpu.power_limit_w, 10_000.0).filter(|v| *v > 0.0);
+    gpu.graphics_clock_mhz = bounded(gpu.graphics_clock_mhz, 100_000.0);
+    gpu.memory_clock_mhz = bounded(gpu.memory_clock_mhz, 100_000.0);
+    gpu.memory_used_mib = bounded(gpu.memory_used_mib, MAX_GPU_MEMORY_MIB);
+    gpu.memory_total_mib = bounded(gpu.memory_total_mib, MAX_GPU_MEMORY_MIB).filter(|v| *v > 0.0);
+    if gpu
+        .memory_used_mib
+        .zip(gpu.memory_total_mib)
+        .is_some_and(|(used, total)| used > total)
+    {
+        gpu.memory_used_mib = None;
+    }
+    gpu.name = safe_text(&gpu.name);
+    gpu.pstate = safe_text(&gpu.pstate);
+    gpu
+}
+
 /// One `nvidia-smi` CSV line: the batch size (`count`) and the GPU.
 pub(crate) fn parse_nvidia_smi_line(line: &str) -> Option<(usize, GpuStats)> {
     let cols: Vec<&str> = line.split(',').map(str::trim).collect();
     if cols.len() < 15 {
         return None;
     }
-    let count = cols[0].parse::<usize>().ok().filter(|&c| c > 0)?;
+    let count = cols[0]
+        .parse::<usize>()
+        .ok()
+        .filter(|&c| (1..=MAX_REMOTE_GPUS).contains(&c))?;
     let index = cols[1].parse::<u32>().ok()?;
     let num = |col: &str| -> Option<f64> {
         col.parse::<f64>()
@@ -238,7 +281,7 @@ pub(crate) fn parse_nvidia_smi_line(line: &str) -> Option<(usize, GpuStats)> {
     let uuid = Some(text(cols[2])).filter(|value| !value.is_empty());
     Some((
         count,
-        GpuStats {
+        validate_gpu(GpuStats {
             available: true,
             index,
             device: DeviceId::new(None, uuid),
@@ -255,7 +298,7 @@ pub(crate) fn parse_nvidia_smi_line(line: &str) -> Option<(usize, GpuStats)> {
             memory_clock_mhz: num(cols[13]),
             fan_percent: num(cols[14]),
             ..GpuStats::default()
-        },
+        }),
     ))
 }
 
@@ -263,6 +306,7 @@ pub(crate) fn parse_nvidia_smi_line(line: &str) -> Option<(usize, GpuStats)> {
 #[derive(Debug, Default)]
 pub(crate) struct SmiBatcher {
     pending: Vec<GpuStats>,
+    expected: usize,
 }
 
 impl SmiBatcher {
@@ -271,13 +315,15 @@ impl SmiBatcher {
     pub(crate) fn push_line(&mut self, line: &str) -> Option<Vec<GpuStats>> {
         let (count, gpu) = parse_nvidia_smi_line(line)?;
         // A repeated or lower index starts a new interval: drop a partial one.
-        if self
-            .pending
-            .last()
-            .is_some_and(|last| gpu.index <= last.index)
+        if self.expected != count
+            || self
+                .pending
+                .last()
+                .is_some_and(|last| gpu.index <= last.index)
         {
             self.pending.clear();
         }
+        self.expected = count;
         self.pending.push(gpu);
         if self.pending.len() >= count {
             let mut batch = std::mem::take(&mut self.pending);
@@ -298,9 +344,11 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         has_index: bool,
         fb_free: Option<f64>,
         fb_reserved: Option<f64>,
+        reserved_reported: bool,
         seen: bool,
     }
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
+    let mut observations = BTreeMap::new();
     for sample in parse_prometheus(body) {
         let name = sample.name.as_str();
         let is_dcgm = name.starts_with("DCGM_FI_DEV_");
@@ -321,7 +369,10 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         let Some(id) = uuid.clone().or_else(|| gpu_label.clone()) else {
             continue;
         };
-        let row = rows.entry(id).or_default();
+        if !rows.contains_key(&id) && rows.len() >= MAX_REMOTE_GPUS {
+            return Vec::new();
+        }
+        let row = rows.entry(id.clone()).or_default();
         if row.gpu.device.uuid.is_none() {
             if let Some(uuid) = uuid.filter(|u| !u.is_empty()) {
                 row.gpu.device = DeviceId::new(None, Some(uuid));
@@ -361,9 +412,12 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         match name {
             "DCGM_FI_DEV_GPU_UTIL" => gpu.utilization = ok.then_some(value),
             "DCGM_FI_DEV_MEM_COPY_UTIL" => gpu.memory_utilization = ok.then_some(value),
-            "DCGM_FI_DEV_FB_USED" => gpu.memory_used_mib = ok.then_some(value),
-            "DCGM_FI_DEV_FB_FREE" => row.fb_free = ok.then_some(value),
-            "DCGM_FI_DEV_FB_RESERVED" => row.fb_reserved = ok.then_some(value),
+            "DCGM_FI_DEV_FB_USED" => gpu.memory_used_mib = bounded(Some(value), MAX_GPU_MEMORY_MIB),
+            "DCGM_FI_DEV_FB_FREE" => row.fb_free = bounded(Some(value), MAX_GPU_MEMORY_MIB),
+            "DCGM_FI_DEV_FB_RESERVED" => {
+                row.reserved_reported = true;
+                row.fb_reserved = bounded(Some(value), MAX_GPU_MEMORY_MIB);
+            }
             "DCGM_FI_DEV_GPU_TEMP" => gpu.temperature_c = ok.then_some(value),
             "DCGM_FI_DEV_POWER_USAGE" => gpu.power_w = ok.then_some(value),
             "DCGM_FI_DEV_POWER_MGMT_LIMIT" | "DCGM_FI_DEV_ENFORCED_POWER_LIMIT" => {
@@ -374,7 +428,9 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
             "DCGM_FI_DEV_FAN_SPEED" => gpu.fan_percent = ok.then_some(value),
             "nvidia_smi_gpu_info" => {}
             // Older exporter versions publish the index as its own series.
-            "nvidia_smi_index" if ok && !row.has_index => {
+            "nvidia_smi_index"
+                if ok && value.fract() == 0.0 && value <= u32::MAX as f64 && !row.has_index =>
+            {
                 gpu.index = value as u32;
                 row.has_index = true;
             }
@@ -397,23 +453,36 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
                 gpu.power_limit_w = ok.then_some(value).filter(|v| *v > 0.0)
             }
             "nvidia_smi_fan_speed_ratio" => gpu.fan_percent = ok.then_some(value * 100.0),
-            "nvidia_smi_pstate" if ok => gpu.pstate = format!("P{}", value as u32),
+            "nvidia_smi_pstate" if ok && value.fract() == 0.0 && value <= 15.0 => {
+                gpu.pstate = format!("P{}", value as u32)
+            }
             _ => used = false,
         }
         row.seen |= used;
+        // An exporter aggregating conflicting observations for the same
+        // physical GPU cannot prove one coherent sample.
+        if used
+            && observations
+                .insert((id, sample.name.clone()), sample.value)
+                .is_some_and(|previous| previous != sample.value)
+        {
+            return Vec::new();
+        }
     }
     let mut out: Vec<GpuStats> = rows
         .into_values()
         .filter(|row| row.seen)
         .map(|mut row| {
-            if row.gpu.memory_total_mib.is_none() {
+            if row.gpu.memory_total_mib.is_none()
+                && (!row.reserved_reported || row.fb_reserved.is_some())
+            {
                 if let (Some(used), Some(free)) = (row.gpu.memory_used_mib, row.fb_free) {
                     let total = used + free + row.fb_reserved.unwrap_or(0.0);
                     row.gpu.memory_total_mib = (total > 0.0).then_some(total);
                 }
             }
             row.gpu.available = true;
-            row.gpu
+            validate_gpu(row.gpu)
         })
         .collect();
     out.sort_by_key(|gpu| gpu.index);
@@ -498,6 +567,13 @@ pub(crate) fn aggregate(gpus: &[GpuStats], remote: bool) -> Option<HostGpuLoad> 
         remote,
         ..HostGpuLoad::default()
     };
+    if remote
+        && gpus.iter().any(|gpu| {
+            !gpu.available || gpu.memory_used_mib.is_none() || gpu.memory_total_mib.is_none()
+        })
+    {
+        return None;
+    }
     for gpu in gpus.iter().filter(|gpu| gpu.available) {
         if let (Some(used), Some(total)) = (gpu.memory_used_mib, gpu.memory_total_mib) {
             load.vram_used_mib += used;
@@ -880,5 +956,67 @@ nvidia_smi_memory_used_bytes{uuid="a"} 1048576
         assert!(is_local_host("0.0.0.0"));
         assert!(!is_local_host("192.168.178.89"));
         assert_eq!(endpoint_host("http://[::1]:8080").as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn rejects_implausible_ssh_measurements_and_batch_counts() {
+        let line = "1, 0, GPU-a, RTX, 999, 101, 25000, 24000, 999, 1e30, 450, P2, 2700, 10000, 200";
+        let (_, gpu) = parse_nvidia_smi_line(line).unwrap();
+        assert_eq!(gpu.utilization, None);
+        assert_eq!(gpu.memory_utilization, None);
+        assert_eq!(gpu.memory_used_mib, None);
+        assert_eq!(gpu.memory_total_mib, Some(24000.0));
+        assert_eq!(gpu.temperature_c, None);
+        assert_eq!(gpu.power_w, None);
+        assert_eq!(gpu.fan_percent, None);
+        assert!(parse_nvidia_smi_line(&smi(MAX_REMOTE_GPUS + 1, 0, 1)).is_none());
+    }
+
+    #[test]
+    fn exporter_rejects_outliers_and_impossible_memory_totals() {
+        let body = r#"
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a"} 101
+DCGM_FI_DEV_GPU_TEMP{gpu="0",UUID="GPU-a"} 9223372036854775807
+DCGM_FI_DEV_FB_USED{gpu="0",UUID="GPU-a"} 1234
+DCGM_FI_DEV_FB_FREE{gpu="0",UUID="GPU-a"} 9223372036854775807
+nvidia_smi_fan_speed_ratio{uuid="GPU-b"} 1.1
+nvidia_smi_memory_used_bytes{uuid="GPU-b"} 10485760
+nvidia_smi_memory_total_bytes{uuid="GPU-b"} 1048576
+"#;
+        let gpus = parse_exporter(body);
+        assert_eq!(gpus.len(), 2);
+        for gpu in &gpus {
+            assert_eq!(gpu.utilization, None);
+            assert_eq!(gpu.temperature_c, None);
+            assert_eq!(gpu.fan_percent, None);
+        }
+        assert_eq!(gpus[0].memory_total_mib, None);
+        assert_eq!(gpus[1].memory_used_mib, None);
+        assert!(aggregate(&gpus, true).is_none());
+    }
+
+    #[test]
+    fn exporter_abstains_on_conflicting_gpu_observations() {
+        let body = r#"
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a",Hostname="box1"} 10
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a",Hostname="box2"} 90
+"#;
+        assert!(parse_exporter(body).is_empty());
+    }
+
+    #[test]
+    fn batcher_never_mixes_different_gpu_counts() {
+        let mut batcher = SmiBatcher::default();
+        assert!(batcher.push_line(&smi(3, 0, 10)).is_none());
+        assert!(batcher.push_line(&smi(2, 1, 20)).is_none());
+    }
+
+    #[test]
+    fn external_display_values_are_sanitized() {
+        let raw = "GPU\x1b[31m\nInjected";
+        let text = safe_text(raw);
+        assert!(!text.contains('\x1b'));
+        assert!(!text.contains('\n'));
+        assert!(parse_source("ssh://host?host=bad%0Ahost").is_err());
     }
 }

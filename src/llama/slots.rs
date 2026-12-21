@@ -358,13 +358,15 @@ pub(super) fn completion_split(
 /// Live throughput, preferring the verified per-slot delta and otherwise the
 /// aggregate `/metrics` counter delta, per dimension. `None` means unavailable
 /// — never a fabricated zero.
+#[cfg(test)]
 pub(super) fn choose_live_throughput(
     slot_live: (Option<f64>, Option<f64>),
     metric_live: (Option<f64>, Option<f64>),
 ) -> (Option<f64>, Option<f64>) {
     // Per dimension: the verified slot delta wins; otherwise the aggregate
     // metric; otherwise unavailable. Never a fabricated zero.
-    (slot_live.0.or(metric_live.0), slot_live.1.or(metric_live.1))
+    let (prompt, generation) = super::LiveRate::from_slots_and_metrics(slot_live, metric_live);
+    (prompt.0, generation.0)
 }
 
 pub(super) fn task_ids_match(previous: Option<i64>, current: Option<i64>) -> bool {

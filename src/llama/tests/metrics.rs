@@ -1664,3 +1664,19 @@ sglang:spec_accept_rate{dp_rank="0"} 0"#
         None
     );
 }
+
+#[test]
+fn strata_reported_phase_overrides_conflicting_slot_or_rate_evidence() {
+    use crate::{domain::ActivityPhase, strata::StrataPhase};
+    let mut stats = LlmStats {
+        strata_phase: Some(StrataPhase::Reading),
+        generation_tps: Some(100.0),
+        busy_slots: 1,
+        ..Default::default()
+    };
+    assert_eq!(classify_phase(&stats), ActivityPhase::Prefill);
+    stats.strata_phase = Some(StrataPhase::Idle);
+    assert_eq!(classify_phase(&stats), ActivityPhase::Idle);
+    stats.deferred_requests = Some(2.0);
+    assert_eq!(classify_phase(&stats), ActivityPhase::Queued);
+}

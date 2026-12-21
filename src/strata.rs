@@ -203,6 +203,8 @@ pub(crate) struct StrataLive {
     /// still reading the prompt, so a previous request's speed is never shown
     /// as current.
     pub decode_tps: Option<f64>,
+    /// Mean prefill speed of the active request, not instantaneous throughput.
+    pub request_prefill_mean_tps: Option<f64>,
     /// Active request prompt length (`live.prompt_tokens`). This is the current
     /// request's prompt size — request progress, **not** retained KV occupancy.
     /// `None` when no request is active.
@@ -220,8 +222,13 @@ pub(crate) fn engine_capacity(value: &Value) -> Option<u64> {
     engine
         .get("max_context")
         .and_then(Value::as_u64)
-        .or_else(|| engine.get("context").and_then(Value::as_u64))
         .filter(|capacity| *capacity > 0)
+        .or_else(|| {
+            engine
+                .get("context")
+                .and_then(Value::as_u64)
+                .filter(|capacity| *capacity > 0)
+        })
 }
 
 /// Read Strata's live state and the authoritative windowed decode rate.
@@ -248,7 +255,7 @@ pub(crate) fn live_rates(value: &Value) -> StrataLive {
     let decode_tps = if state.as_deref() == Some("generating") {
         live.and_then(|live| live.get("tok_s"))
             .and_then(Value::as_f64)
-            .filter(|value| value.is_finite())
+            .filter(|value| value.is_finite() && *value >= 0.0)
     } else {
         None
     };
@@ -256,6 +263,13 @@ pub(crate) fn live_rates(value: &Value) -> StrataLive {
     // idle values are null, and gating on the state prevents any retained
     // number from being read as a current request.
     let active = matches!(state.as_deref(), Some("reading") | Some("generating"));
+    let request_prefill_mean_tps = if active {
+        live.and_then(|live| live.get("prefill_tok_s_mean"))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+    } else {
+        None
+    };
     let read_u64 = |key: &str| live.and_then(|live| live.get(key)).and_then(Value::as_u64);
     let (request_prompt_tokens, request_generated) = if active {
         (read_u64("prompt_tokens"), read_u64("generated"))
@@ -266,6 +280,7 @@ pub(crate) fn live_rates(value: &Value) -> StrataLive {
         state,
         phase,
         decode_tps,
+        request_prefill_mean_tps,
         request_prompt_tokens,
         request_generated,
     }
@@ -284,15 +299,9 @@ pub(crate) fn extract_samples(value: &Value) -> Vec<MetricSample> {
         if samples.iter().any(|sample| sample.name == canonical.name) {
             continue;
         }
-        // Whether the canonical group exists at the top level. When it does,
-        // the metric must be found inside it; a cache/live look-alike must not
-        // stand in for a missing cumulative counter.
-        let group = canonical.group.filter(|group| {
-            value
-                .as_object()
-                .is_some_and(|map| map.keys().any(|key| normalize(key) == *group))
-        });
-        if let Some(found) = resolve(&leaves, canonical.aliases, group) {
+        // A missing group must not let an unrelated look-alike become
+        // a counter or a live queue gauge.
+        if let Some(found) = resolve(&leaves, canonical.aliases, canonical.group) {
             samples.push(MetricSample {
                 name: canonical.name.to_string(),
                 labels: None,
@@ -357,6 +366,7 @@ fn resolve<'a>(leaves: &'a [Leaf], aliases: &[&str], group: Option<&str>) -> Opt
             .iter()
             .filter(|leaf| {
                 !wanted.is_empty()
+                    && leaf.value >= 0.0
                     && group.is_none_or(|group| leaf.path.len() > 1 && leaf.path[0] == group)
                     && leaf_matches(leaf, &wanted)
             })
@@ -599,6 +609,7 @@ mod tests {
         assert_eq!(live.state.as_deref(), Some("generating"));
         // The instantaneous window rate is used, not the per-request means.
         assert_eq!(live.decode_tps, Some(120.3));
+        assert_eq!(live.request_prefill_mean_tps, Some(336.3));
     }
 
     #[test]
@@ -637,6 +648,11 @@ mod tests {
             "live": { "state": "generating", "tok_s": "120.3" }
         });
         assert_eq!(live_rates(&value).decode_tps, None);
+        let invalid = json!({ "live": {
+            "state": "generating", "tok_s": -5.0, "prefill_tok_s_mean": -1.0
+        }});
+        assert_eq!(live_rates(&invalid).decode_tps, None);
+        assert_eq!(live_rates(&invalid).request_prefill_mean_tps, None);
     }
 
     #[test]
@@ -699,10 +715,20 @@ mod tests {
         // request and must not be shown as current progress.
         let idle = json!({
             "engine": {}, "totals": {},
-            "live": { "state": "idle", "prompt_tokens": 9999, "generated": 999 }
+            "live": { "state": "idle", "prompt_tokens": 9999, "generated": 999,
+                "prefill_tok_s_mean": 1000.0 }
         });
         let live = live_rates(&idle);
         assert_eq!(live.request_prompt_tokens, None);
         assert_eq!(live.request_generated, None);
+        assert_eq!(live.request_prefill_mean_tps, None);
+    }
+
+    #[test]
+    fn absent_live_group_does_not_borrow_queue_from_totals() {
+        let value = json!({"engine": {}, "totals": {"queued": 9, "prompt_tokens": -1}});
+        let samples = extract_samples(&value);
+        assert_eq!(value_of(&samples, "llamacpp:requests_deferred"), None);
+        assert_eq!(value_of(&samples, "llamacpp:prompt_tokens_total"), None);
     }
 }

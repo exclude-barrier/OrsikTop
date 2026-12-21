@@ -211,7 +211,8 @@ pub fn run(
         .iter()
         .map(crate::remote_gpu::RemoteGpuHost::new)
         .collect();
-    let (remote_tx, remote_rx) = mpsc::channel::<crate::remote_gpu::RemoteGpuUpdate>();
+    let (remote_tx, remote_rx) =
+        snapshot_channel::<(Instant, crate::remote_gpu::RemoteGpuUpdate)>(64);
 
     // Multi-server registry: the full endpoint set to monitor, keyed by stable
     // identity, in a deterministic display order. `resolved` describes the
@@ -466,23 +467,29 @@ fn change_refresh(refresh_ms: &mut u64, increase: bool, shared: &AtomicU64) {
 /// Apply pending remote GPU updates and expire silent sources. Returns true
 /// when anything visible changed.
 fn pump_remote_gpus(
-    rx: &mpsc::Receiver<crate::remote_gpu::RemoteGpuUpdate>,
+    rx: &SnapshotReceiver<(Instant, crate::remote_gpu::RemoteGpuUpdate)>,
     hosts: &mut [crate::remote_gpu::RemoteGpuHost],
     ui_state: &mut UiState,
     refresh_ms: u64,
 ) -> bool {
     let now = Instant::now();
     let mut changed = false;
-    while let Ok(update) = rx.try_recv() {
+    let max_age_ms = refresh_ms.saturating_mul(5).max(5_000);
+    for _ in 0..64 {
+        let Ok((received, update)) = rx.try_recv() else {
+            break;
+        };
+        if now.saturating_duration_since(received).as_millis() > u128::from(max_age_ms) {
+            continue;
+        }
         if let Some(host) = hosts.iter_mut().find(|host| host.key == update.key) {
-            host.apply(update, now);
+            host.apply(update, received);
             ui_state.push_remote_gpu_sample(host);
             changed = true;
         }
     }
     // Several missed intervals, but never less than 5 s, before a held
     // reading is dropped as stale.
-    let max_age_ms = refresh_ms.saturating_mul(5).max(5_000);
     for host in hosts.iter_mut() {
         let was_live = host.is_live();
         host.expire(now, max_age_ms);

@@ -78,6 +78,22 @@ Add sources in the configuration file (`gpu_sources=`) or for one run with `--gp
 orsiktop --gpu-source ssh://chris@192.168.178.89 diag
 ```
 
+Remote streams reconnect if no complete GPU sample arrives for at least 15 seconds
+(or five refresh intervals, whichever is longer). Output and queued samples
+are bounded. Implausible measurements and incomplete remote VRAM totals are
+shown as unavailable instead of being substituted with zeroes.
+
+To verify a real remote GPU host from a source checkout, first ensure your SSH
+key or exporter works, then run the opt-in integration test:
+
+```bash
+ORSIKTOP_LIVE_GPU_SOURCE=ssh://user@host cargo test --locked live_remote_gpu_source -- --ignored --nocapture
+```
+
+Repeat with your exporter URL when applicable. This requires actual hardware
+and is not part of the ordinary fixture-based CI. Use trusted sources and keep
+saved exporter credentials private.
+
 ## Settings
 
 Press `Esc` to open Settings. Host/IP and Port edit the primary endpoint; **SERVER LIST** manages additional endpoints.

@@ -379,7 +379,9 @@ fn sample_reads_strata_json_metrics_end_to_end() {
     // The live decode rate is Strata's authoritative windowed value, not a
     // counter delta; Strata has no instantaneous prefill rate.
     assert_eq!(first.generation_tps, Some(42.0));
+    assert_eq!(first.generation_rate_source, Some(RateSource::StrataWindow));
     assert_eq!(first.prompt_tps, None);
+    assert_eq!(first.prompt_rate_source, None);
     assert!(first.slots_available);
     assert_eq!(first.slot_count, 1);
 
@@ -1182,6 +1184,7 @@ llamacpp:spec_decode_num_drafts_total 7
     assert_eq!(active.active_requests, Some(3.0));
     assert_eq!(active.deferred_requests, Some(2.0));
     assert_eq!(active.generation_tps, Some(24.0));
+    assert_eq!(active.generation_rate_source, Some(RateSource::SglangGauge));
     assert_eq!(active.generation_avg_tps, None);
     assert_eq!(active.generated_total, Some(100.0));
     assert_eq!(active.prompt_total, Some(60.0));
@@ -1328,6 +1331,11 @@ vllm:generation_tokens_total{{{labels}}} {generated}
     let second = monitor.sample();
     let computed = second.prompt_tps.unwrap();
     let generated = second.generation_tps.unwrap();
+    assert_eq!(second.prompt_rate_source, Some(RateSource::VllmCompute));
+    assert_eq!(
+        second.generation_rate_source,
+        Some(RateSource::VllmGenerated)
+    );
     // Two engines computed 20 prompt tokens and generated 15 tokens over
     // the same interval. The other 180 prompt tokens came from cache.
     assert!((computed / generated - 20.0 / 15.0).abs() < 1e-10);
@@ -1640,4 +1648,119 @@ fn a_negative_context_watermark_stays_unknown() {
     let stats = monitor.sample();
     assert!(stats.metrics_available);
     assert_eq!(stats.context_high_watermark, None, "never a saturated 0");
+}
+
+#[test]
+fn strata_keeps_verified_slot_prefill_separate_from_request_mean() {
+    let backend = spawn_backend(|path, n| match path {
+        "/metrics" => (
+            200,
+            "application/json",
+            json!({
+                "totals": {"since": 1.0, "prompt_tokens": 0},
+                "live": {"state": "reading", "prefill_tok_s_mean": 123.0}
+            })
+            .to_string(),
+        ),
+        "/slots" => (
+            200,
+            "application/json",
+            json!([{
+                "id": 0, "id_task": 1, "is_processing": true,
+                "n_prompt_tokens_processed": n * 100
+            }])
+            .to_string(),
+        ),
+        _ => (404, "text/plain", String::new()),
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    let first = monitor.sample();
+    assert_eq!(first.prompt_tps, None);
+    assert_eq!(first.request_prefill_mean_tps, Some(123.0));
+    let second = monitor.sample();
+    assert!(second.prompt_tps.is_some_and(|rate| rate > 0.0));
+    assert_eq!(second.request_prefill_mean_tps, Some(123.0));
+    assert_eq!(second.prompt_rate_source, Some(RateSource::SlotDelta));
+    assert_eq!(second.generation_rate_source, None);
+}
+
+#[test]
+fn llama_prefill_holds_chunk_rate_when_decode_counter_is_absent() {
+    let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+    let slot = |prompt| {
+        vec![SlotCounter {
+            slot_id: Some(0),
+            task_id: Some(7),
+            processing: Some(true),
+            prompt_processed: Some(prompt),
+            decoded: None,
+        }]
+    };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(0), at(0)),
+        (None, None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(1000), at(1000)),
+        (Some(1000.0), None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(1000), at(1250)),
+        (Some(1000.0), None)
+    );
+    assert_eq!(
+        monitor.update_live_slot_throughput(slot(2000), at(3000)),
+        (Some(500.0), None)
+    );
+}
+
+#[test]
+fn long_context_slot_deltas_do_not_confuse_occupancy_with_progress() {
+    for capacity in [131_072, 262_144] {
+        let mut monitor = LlamaMonitor::new("http://127.0.0.1:8080").unwrap();
+        let start = Instant::now();
+        let mut stats = LlmStats::default();
+        for (n, progress) in [capacity - 4096, capacity - 2048].into_iter().enumerate() {
+            let payload = json!([{
+                "id": 0, "id_task": 111, "is_processing": true,
+                "n_ctx": capacity, "n_prompt_tokens": capacity - 1024,
+                "n_prompt_tokens_processed": progress
+            }]);
+            let slots = apply_slots_json(&mut stats, &payload).unwrap();
+            let at = start + Duration::from_secs(n as u64);
+            let rate = monitor.update_live_slot_throughput(slots, at);
+            assert_eq!(stats.context_used, Some(capacity - 1024));
+            assert_eq!(stats.context_size, capacity);
+            assert_eq!(rate.0, (n != 0).then_some(2048.0));
+        }
+    }
+}
+
+#[test]
+fn sglang_source_switch_does_not_difference_unrelated_counters() {
+    let backend = spawn_backend(|path, n| {
+        if path != "/metrics" {
+            return (404, "text/plain", String::new());
+        }
+        let (name, mode) = if n < 2 {
+            ("prefill_effective_tokens_total", "input")
+        } else {
+            ("realtime_tokens_total", "prefill_compute")
+        };
+        let body = format!("sglang:{name}{{mode=\"{mode}\"}} {}", 100 * (n + 1));
+        (200, "text/plain", body)
+    });
+    let mut monitor = LlamaMonitor::new(backend.base()).unwrap();
+    assert_eq!(monitor.sample().prompt_rate_source, None);
+    assert_eq!(
+        monitor.sample().prompt_rate_source,
+        Some(RateSource::SglangEffective)
+    );
+    assert_eq!(monitor.sample().prompt_rate_source, None);
+    assert_eq!(
+        monitor.sample().prompt_rate_source,
+        Some(RateSource::SglangRealtime)
+    );
 }
