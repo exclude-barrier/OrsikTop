@@ -4,17 +4,7 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
-- Ensure the worker shutdown path runs even after a terminal or polling error.
-- Keep original LLM observation timestamps, avoid parallel scheduler double
-  counting, reject impossible KV occupancy, and refresh server summaries
-  immediately after reconciliation.
-- Report remote GPU worker launch errors and exclude explicitly configured
-  live tests from weekly hardware-free CI.
-
-- Reject invalid and conflicting aggregate telemetry, mark expired remote GPU
-  history gaps, sample diagnostic rates across a counter interval, and discard
-  old server stats after a known identity change. Consolidate validation
-  guidance and reprioritize the engineering backlog.
+## [0.9.0] - 2026-12-21
 
 ### Added
 
@@ -33,6 +23,28 @@ All notable changes to OrsikTop will be documented here.
 - vLLM: reject conflicting duplicate engine readings and avoid counting a shared KV pool once per model.
 
 - Short PREFILL and DECODE bursts remain visible in history graphs even when a subsequent zero falls within the same display column. Verified slot-derived live rates stay visible if the independent /metrics endpoint is unavailable.
+
+- Ensure worker shutdown runs even after terminal or polling errors.
+- Preserve original observation timestamps, avoid parallel scheduler double
+  counting, reject impossible KV occupancy, and refresh summaries after
+  reconciliation.
+- Report remote GPU worker launch errors and discard expired remote GPU
+  history samples, conflicting aggregate telemetry and old server stats after
+  a known identity change.
+- Remote GPU exporters: treat empty GPU identifiers as missing, rather than
+  grouping unrelated GPUs under one empty UUID.
+- Sample diagnostic rates over a counter interval.
+
+### Changed
+
+- Consolidate validation guidance, prioritize the actionable engineering
+  backlog, and exclude hardware-dependent tests requiring explicit
+  configuration from weekly hardware-free CI.
+
+### Verification
+
+- Real long-context inference, physical Windows NVIDIA telemetry and remote GPU
+  sources still require live checks; fixture and build CI do not prove these.
 
 ## [0.8.0] - 2026-12-18
 

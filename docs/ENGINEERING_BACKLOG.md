@@ -37,7 +37,7 @@ finding is not authorization for a speculative rewrite.
 
 | Item | Current decision |
 | --- | --- |
-| A1 | Targeted identity/cache correctness fix first. Bundle registry state when another change actually needs it; no wholesale loop rewrite. |
+| A1 | Targeted identity/cache correctness fix landed. Bundle registry state only when another change actually needs it; no wholesale loop rewrite. |
 | A2, A3 | Deferred until a concrete UI or NVML regression needs the seam. |
 | B1, B2 | Open: real hardware and inference. Use the existing [hardware matrix](HARDWARE_TEST_MATRIX.md), [live backend check](LIVE_BACKEND_CHECK.md) and [remote GPU instructions](USAGE.md#remote-gpus). |
 | B3 | Keep bounded shutdown and explicit errors; no automatic restart without observed need. |
@@ -49,7 +49,9 @@ finding is not authorization for a speculative rewrite.
 
 Recent fixes cover invalid and conflicting aggregate metrics, remote GPU
 history gaps, two-sample throughput diagnostics, and stale stats after
-a known server identity change. Real long-context and remote GPU checks
+a known server identity change, plus observation timestamps, scheduler rank
+aggregation, worker shutdown, and remote GPU error/identity handling.
+Real long-context and remote GPU checks
 are still open; fixture coverage alone is not live verification.
 
 ## Baseline at registration
