@@ -170,6 +170,21 @@ fn per_server_histories_are_independent_and_survive_selection() {
 }
 
 #[test]
+fn queued_llm_samples_keep_worker_timestamps_and_intervals() {
+    let mut state = UiState::default();
+    let now = Instant::now();
+    let first = now - Duration::from_secs(3);
+    let second = now - Duration::from_secs(2);
+    state.record_llm_sample_at("A", "A", &llm_with(100.0, 1.0), first);
+    state.record_llm_sample_at("A", "A", &llm_with(200.0, 2.0), second);
+
+    assert_eq!(state.llm_history.prefill[0].at, first);
+    assert_eq!(state.llm_history.prefill[1].at, second);
+    assert_eq!(state.server_sample_age_ms("A", now), Some(2000));
+    assert_eq!(state.server_sample_interval_ms("A"), Some(1000.0));
+}
+
+#[test]
 fn reset_and_retain_bound_per_server_history() {
     let mut state = UiState::default();
     state.record_llm_sample("A", "A", &llm_with(1.0, 1.0));

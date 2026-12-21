@@ -270,170 +270,184 @@ pub fn run(
     let mut last_server_resync = Instant::now();
     let mut scheduler = RedrawScheduler::new(Instant::now(), IDLE_REDRAW_INTERVAL);
 
-    loop {
-        pump_snapshots(
-            &fast_rx,
-            &llm_rx,
-            llm_generation,
-            mapping_generation,
-            &order,
-            &endpoints,
-            &mut registry,
-            &selected,
-            &fast_drops,
-            &llm_drops,
-            &mut snapshot,
-            &mut ui_state,
-            &mut scheduler,
-        )?;
-        if pump_remote_gpus(&remote_rx, &mut remote_hosts, &mut ui_state, refresh_ms) {
-            scheduler.mark_dirty();
-        }
-
-        // A pinned server that came back online is no longer a deliberate
-        // offline pick; a later outage may fail over again.
-        // A pin for a server that is no longer selected (a server-set
-        // change moved the selection) is stale as well.
-        if ui_state.offline_server_pin().is_some_and(|pin| {
-            pin != selected
-                || registry
-                    .get(pin)
-                    .is_some_and(|stats| stats.connected && !stats.reconnecting)
-        }) {
-            ui_state.set_offline_server_pin(None);
-        }
-        // Auto failover: an offline selected server gives way to the first
-        // online one, so a dead default does not leave the dashboard empty.
-        if let Some(key) =
-            auto_failover_target(&order, &registry, &selected, ui_state.offline_server_pin())
-        {
-            apply_server_selection(
-                &key,
-                &mut selected,
-                &registry,
-                &server_list,
-                &mut mapping_generation,
-                &server_identity_tx,
-                &mut snapshot,
-                &mut ui_state,
-            );
-            snapshot.servers =
-                build_server_summaries(&order, &endpoints, &registry, &ui_state, Instant::now());
-            scheduler.mark_dirty();
-        }
-
-        // S16: an auto-discovered server is dynamic — it can restart on the
-        // same port (new PID) or exit entirely during a run. Re-resolve on a
-        // bounded cadence so the local GPU mapping and the auto label cannot
-        // stay pinned to a stale PID. Manual/remote endpoints are static, so
-        // this is skipped for them. The UI thread never scans `/proc` per
-        // frame; the worst-case staleness is `SERVER_RESYNC_INTERVAL`.
-        if settings.auto_discovery && last_server_resync.elapsed() >= SERVER_RESYNC_INTERVAL {
-            let next = crate::resolve_monitor_target(&settings);
-            update_resolved_server(&mut resolved, next);
-            sync_server_set(
-                &settings,
-                &mut server_list,
-                &mut overflow,
-                &mut order,
-                &mut endpoints,
+    // Capture terminal/worker errors so no early `?` can skip shutdown.
+    let loop_result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        loop {
+            pump_snapshots(
+                &fast_rx,
+                &llm_rx,
+                llm_generation,
+                mapping_generation,
+                &order,
+                &endpoints,
                 &mut registry,
-                &mut selected,
-                &mut llm_generation,
-                &mut mapping_generation,
-                &server_tx,
-                &server_identity_tx,
+                &selected,
+                &fast_drops,
+                &llm_drops,
                 &mut snapshot,
                 &mut ui_state,
-            );
-            last_server_resync = Instant::now();
-            // A resync can add/remove/replace a monitored server.
-            scheduler.mark_dirty();
-        }
+                &mut scheduler,
+            )?;
+            if pump_remote_gpus(&remote_rx, &mut remote_hosts, &mut ui_state, refresh_ms) {
+                scheduler.mark_dirty();
+            }
 
-        if scheduler.should_paint(Instant::now()) {
-            let endpoint = endpoints.get(&selected).unwrap_or(&resolved.endpoint);
-            // The GPU box behind every server, and the remote GPUs of the
-            // selected server's host for the REMOTE GPUs table.
-            ui_state.set_remote_gpu(crate::remote_gpu::host_for(endpoint, &remote_hosts).cloned());
-            let local_gpus = ui_state.local_gpu_rows(&snapshot.gpu);
-            crate::remote_gpu::annotate_servers(&mut snapshot.servers, &remote_hosts, &local_gpus);
-            let auto = if endpoint == &resolved.endpoint {
-                resolved.auto
-            } else {
-                selected_identity_of(&server_list, &selected).is_some()
-            };
-            terminal.draw(|frame| {
-                ui::draw(
-                    frame,
-                    &snapshot.system,
-                    &snapshot.llm,
-                    &snapshot.gpu,
-                    &snapshot.gpu_map,
-                    &snapshot.servers,
-                    &snapshot.selected_server,
-                    &overflow,
+            // A pinned server that came back online is no longer a deliberate
+            // offline pick; a later outage may fail over again.
+            // A pin for a server that is no longer selected (a server-set
+            // change moved the selection) is stale as well.
+            if ui_state.offline_server_pin().is_some_and(|pin| {
+                pin != selected
+                    || registry
+                        .get(pin)
+                        .is_some_and(|stats| stats.connected && !stats.reconnecting)
+            }) {
+                ui_state.set_offline_server_pin(None);
+            }
+            // Auto failover: an offline selected server gives way to the first
+            // online one, so a dead default does not leave the dashboard empty.
+            if let Some(key) =
+                auto_failover_target(&order, &registry, &selected, ui_state.offline_server_pin())
+            {
+                apply_server_selection(
+                    &key,
+                    &mut selected,
+                    &registry,
+                    &server_list,
+                    &mut mapping_generation,
+                    &server_identity_tx,
+                    &mut snapshot,
                     &mut ui_state,
-                    endpoint,
-                    refresh_ms,
-                    auto,
-                )
-            })?;
-        }
+                );
+                snapshot.servers =
+                    build_server_summaries(&order, &endpoints, &registry, &ui_state, Instant::now());
+                scheduler.mark_dirty();
+            }
 
-        if event::poll(scheduler.poll_timeout(Instant::now()))? {
-            // Any input/resize can change the rendered view; let the next
-            // iteration repaint promptly instead of waiting for the idle tick.
-            scheduler.mark_dirty();
-            match event::read()? {
-                Event::Key(key) => {
-                    if handle_key_event(
-                        key,
+            // S16: an auto-discovered server is dynamic — it can restart on the
+            // same port (new PID) or exit entirely during a run. Re-resolve on a
+            // bounded cadence so the local GPU mapping and the auto label cannot
+            // stay pinned to a stale PID. Manual/remote endpoints are static, so
+            // this is skipped for them. The UI thread never scans `/proc` per
+            // frame; the worst-case staleness is `SERVER_RESYNC_INTERVAL`.
+            if settings.auto_discovery && last_server_resync.elapsed() >= SERVER_RESYNC_INTERVAL {
+                let next = crate::resolve_monitor_target(&settings);
+                update_resolved_server(&mut resolved, next);
+                sync_server_set(
+                    &settings,
+                    &mut server_list,
+                    &mut overflow,
+                    &mut order,
+                    &mut endpoints,
+                    &mut registry,
+                    &mut selected,
+                    &mut llm_generation,
+                    &mut mapping_generation,
+                    &server_tx,
+                    &server_identity_tx,
+                    &mut snapshot,
+                    &mut ui_state,
+                );
+                last_server_resync = Instant::now();
+                // A resync can add/remove/replace a monitored server.
+                scheduler.mark_dirty();
+            }
+
+            if scheduler.should_paint(Instant::now()) {
+                let endpoint = endpoints.get(&selected).unwrap_or(&resolved.endpoint);
+                // The GPU box behind every server, and the remote GPUs of the
+                // selected server's host for the REMOTE GPUs table.
+                ui_state.set_remote_gpu(crate::remote_gpu::host_for(endpoint, &remote_hosts).cloned());
+                let local_gpus = ui_state.local_gpu_rows(&snapshot.gpu);
+                crate::remote_gpu::annotate_servers(&mut snapshot.servers, &remote_hosts, &local_gpus);
+                let auto = if endpoint == &resolved.endpoint {
+                    resolved.auto
+                } else {
+                    selected_identity_of(&server_list, &selected).is_some()
+                };
+                terminal.draw(|frame| {
+                    ui::draw(
+                        frame,
+                        &snapshot.system,
+                        &snapshot.llm,
+                        &snapshot.gpu,
+                        &snapshot.gpu_map,
+                        &snapshot.servers,
+                        &snapshot.selected_server,
+                        &overflow,
                         &mut ui_state,
-                        &mut settings,
-                        &mut refresh_ms,
-                        &refresh_shared,
-                        &process_refresh_shared,
-                        &offline_grace_shared,
-                        &gpu_selector_shared,
-                        &mut resolved,
-                        &mut server_list,
-                        &mut overflow,
-                        &mut order,
-                        &mut endpoints,
-                        &mut registry,
-                        &mut selected,
-                        &mut llm_generation,
-                        &mut mapping_generation,
-                        &server_tx,
-                        &server_identity_tx,
-                        &mut snapshot,
-                        &mut last_server_resync,
-                    ) {
-                        break;
-                    }
-                }
-                Event::Mouse(mouse)
-                    if !ui_state.is_help_open()
-                        && !ui_state.is_settings_open()
-                        && !ui_state.is_process_search_open()
-                        && !ui_state.is_server_selector_open()
-                        && handle_mouse_event(
-                            mouse,
+                        endpoint,
+                        refresh_ms,
+                        auto,
+                    )
+                })?;
+            }
+
+            if event::poll(scheduler.poll_timeout(Instant::now()))? {
+                // Any input/resize can change the rendered view; let the next
+                // iteration repaint promptly instead of waiting for the idle tick.
+                scheduler.mark_dirty();
+                match event::read()? {
+                    Event::Key(key) => {
+                        if handle_key_event(
+                            key,
                             &mut ui_state,
+                            &mut settings,
                             &mut refresh_ms,
                             &refresh_shared,
-                            &mut settings,
+                            &process_refresh_shared,
+                            &offline_grace_shared,
                             &gpu_selector_shared,
-                        )? =>
-                {
-                    continue;
+                            &mut resolved,
+                            &mut server_list,
+                            &mut overflow,
+                            &mut order,
+                            &mut endpoints,
+                            &mut registry,
+                            &mut selected,
+                            &mut llm_generation,
+                            &mut mapping_generation,
+                            &server_tx,
+                            &server_identity_tx,
+                            &mut snapshot,
+                            &mut last_server_resync,
+                        ) {
+                            break;
+                        }
+                    }
+                    Event::Mouse(mouse)
+                        if !ui_state.is_help_open()
+                            && !ui_state.is_settings_open()
+                            && !ui_state.is_process_search_open()
+                            && !ui_state.is_server_selector_open()
+                            && handle_mouse_event(
+                                mouse,
+                                &mut ui_state,
+                                &mut refresh_ms,
+                                &refresh_shared,
+                                &mut settings,
+                                &gpu_selector_shared,
+                            )? =>
+                    {
+                        continue;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-    }
+        Ok(())
+    })();
 
+    finish_workers(loop_result, &stop, llm_worker, fast_worker, remote_workers)
+}
+
+fn finish_workers(
+    loop_result: Result<(), Box<dyn std::error::Error>>,
+    stop: &AtomicBool,
+    llm_worker: std::thread::JoinHandle<()>,
+    fast_worker: std::thread::JoinHandle<()>,
+    remote_workers: Vec<std::thread::JoinHandle<()>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     stop.store(true, Ordering::Relaxed);
     // S13: owned, clean shutdown — wait for the workers to observe `stop` and
     // exit before returning. Each `sleep_until_next_cycle` polls `stop` at 25 ms
@@ -447,6 +461,8 @@ pub fn run(
     for worker in remote_workers {
         let _ = join_bounded(worker, "remote GPU", Duration::from_secs(2));
     }
+    // Preserve the original loop error after all cleanup has been attempted.
+    loop_result?;
     llm_join.and(fast_join)?;
     Ok(())
 }
@@ -508,6 +524,8 @@ struct LlmSample {
     /// Stable identity key of the server this sample was produced for.
     server: String,
     generation: u64,
+    /// When the worker completed the observation, before queueing.
+    sampled_at: Instant,
     stats: LlmStats,
 }
 

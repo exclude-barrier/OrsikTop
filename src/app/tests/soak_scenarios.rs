@@ -446,7 +446,7 @@ fn soak_selection_switch_keeps_each_servers_own_history() {
             && ui.server_sample_interval_ms(&key_b).is_some())
     {
         if let Ok(sample) = samples.recv_timeout(Duration::from_millis(300)) {
-            ui.record_llm_sample(&sample.server, &selected, &sample.stats);
+            ui.record_llm_sample_at(&sample.server, &selected, &sample.stats, sample.sampled_at);
             // Once A has its own measured interval, switch the selection.
             if selected == key_a && ui.server_sample_interval_ms(&key_a).is_some() {
                 selected = key_b.clone();

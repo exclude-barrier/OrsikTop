@@ -140,6 +140,7 @@ fn stale_llm_sample_is_rejected_across_generations() {
     let a_sample = LlmSample {
         server: "http://a:1/".to_string(),
         generation: 0,
+        sampled_at: Instant::now(),
         stats: LlmStats {
             model: "A".to_string(),
             ..Default::default()
@@ -149,6 +150,7 @@ fn stale_llm_sample_is_rejected_across_generations() {
     let b_sample = LlmSample {
         server: "http://b:1/".to_string(),
         generation: 1,
+        sampled_at: Instant::now(),
         stats: LlmStats {
             model: "B".to_string(),
             ..Default::default()
@@ -842,6 +844,65 @@ fn changed_identity_keys_detects_only_restarted_servers() {
     // A new or removed key is not a restart.
     assert!(changed_identity_keys(std::slice::from_ref(&a), std::slice::from_ref(&b)).is_empty());
     assert!(changed_identity_keys(&[], std::slice::from_ref(&a)).is_empty());
+}
+
+#[test]
+fn sync_server_set_rebuilds_visible_summaries_before_next_paint() {
+    let a = "http://a:8080";
+    let b = "http://b:8080";
+    let a_key = crate::domain::server_key(a);
+    let b_key = crate::domain::server_key(b);
+    let mut server_list = vec![ServerSpec {
+        key: a_key.clone(),
+        endpoint: a.to_string(),
+        identity: None,
+    }];
+    let mut overflow = Vec::new();
+    let mut order = vec![a_key.clone()];
+    let mut endpoints = BTreeMap::from([(a_key.clone(), a.to_string())]);
+    let mut registry = BTreeMap::from([(
+        a_key.clone(),
+        LlmStats {
+            connected: true,
+            model: "old".to_string(),
+            ..Default::default()
+        },
+    )]);
+    let mut selected = a_key.clone();
+    let mut state = UiState::default();
+    let mut snapshot = DashboardSnapshot {
+        selected_server: a_key,
+        servers: build_server_summaries(&order, &endpoints, &registry, &state, Instant::now()),
+        ..Default::default()
+    };
+    let settings = crate::config::AppConfig {
+        server: Some(b.to_string()),
+        auto_discovery: false,
+        ..Default::default()
+    };
+    let (server_tx, _server_rx) = mpsc::channel();
+    let (identity_tx, _identity_rx) = mpsc::channel();
+    let (mut llm_generation, mut mapping_generation) = (0, 0);
+    crate::app::server::sync_server_set(
+        &settings,
+        &mut server_list,
+        &mut overflow,
+        &mut order,
+        &mut endpoints,
+        &mut registry,
+        &mut selected,
+        &mut llm_generation,
+        &mut mapping_generation,
+        &server_tx,
+        &identity_tx,
+        &mut snapshot,
+        &mut state,
+    );
+    assert_eq!(snapshot.selected_server, b_key);
+    assert_eq!(snapshot.servers.len(), 1);
+    assert_eq!(snapshot.servers[0].key, b_key);
+    assert!(!snapshot.servers[0].connected);
+    assert!(registry.is_empty());
 }
 
 #[test]

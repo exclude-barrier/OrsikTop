@@ -56,8 +56,20 @@ impl UiState {
     /// Record one LLM sample for `key`, mirroring it into the active history
     /// when `key` is the selected server. Called exactly once per received
     /// sample, so a UI redraw never creates a duplicate history point.
+    #[cfg(test)]
     pub fn record_llm_sample(&mut self, key: &str, selected: &str, llm: &LlmStats) {
-        let now = Instant::now();
+        self.record_llm_sample_at(key, selected, llm, Instant::now());
+    }
+
+    /// Use the observation time, not the queue drain time, so a stalled UI
+    /// cannot compress the history or distort the measured polling interval.
+    pub fn record_llm_sample_at(
+        &mut self,
+        key: &str,
+        selected: &str,
+        llm: &LlmStats,
+        now: Instant,
+    ) {
         if key == selected {
             if self.llm_history_key != key {
                 self.llm_history = LlmHistory::default();

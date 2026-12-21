@@ -1,6 +1,6 @@
 # Weekly deeper check: the ignored tests that the PR gate never runs.
 # Leak probe, perf baseline, short soak, live smokes — run single-threaded.
-# Hardware-asserting smokes (discovery_real_system_smoke) are skipped:
+# Hardware-asserting and explicitly configured live tests are skipped:
 # GitHub-hosted runners have no GPU, and the operator runs them on the
 # target hardware per HARDWARE_TEST_MATRIX.md §4. Non-asserting provider
 # smokes print `skipping` on runners without that vendor; the printed
@@ -38,7 +38,9 @@ jobs:
       - name: Cargo test --ignored
         run: |
           cargo test --all-targets --locked -- --ignored --test-threads=1 \
-            --skip discovery_real_system_smoke
+            --skip discovery_real_system_smoke \
+            --skip live_long_context_backend \
+            --skip live_remote_gpu_source
 
   fuzz:
     name: Short fuzz (parse_prometheus, 60 s)

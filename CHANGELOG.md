@@ -4,6 +4,13 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+- Ensure the worker shutdown path runs even after a terminal or polling error.
+- Keep original LLM observation timestamps, avoid parallel scheduler double
+  counting, reject impossible KV occupancy, and refresh server summaries
+  immediately after reconciliation.
+- Report remote GPU worker launch errors and exclude explicitly configured
+  live tests from weekly hardware-free CI.
+
 - Reject invalid and conflicting aggregate telemetry, mark expired remote GPU
   history gaps, sample diagnostic rates across a counter interval, and discard
   old server stats after a known identity change. Consolidate validation

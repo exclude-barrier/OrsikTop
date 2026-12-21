@@ -47,10 +47,10 @@ impl BatchTelemetry {
             finite(self.kv_used_tokens),
             finite(self.kv_capacity_tokens).filter(|value| *value >= 1.0),
         ) {
-            if capacity < u64::MAX as f64 {
+            if capacity < u64::MAX as f64 && used <= capacity {
                 let capacity = capacity.round() as u64;
                 stats.context_size = capacity;
-                stats.context_used = Some((used.round() as u64).min(capacity));
+                stats.context_used = Some(used.round() as u64);
                 stats.context_is_kv_pool = true;
                 stats.context_slot_id = None;
             }
@@ -102,6 +102,19 @@ mod tests {
         .apply(&mut stats);
         assert_eq!(stats.context_used, None);
         assert_eq!(stats.context_size, 32_768);
+        assert!(!stats.context_is_kv_pool);
+    }
+
+    #[test]
+    fn impossible_kv_usage_is_not_a_full_pool() {
+        let mut stats = LlmStats::default();
+        BatchTelemetry {
+            kv_used_tokens: Some(101.0),
+            kv_capacity_tokens: Some(100.0),
+            ..BatchTelemetry::default()
+        }
+        .apply(&mut stats);
+        assert_eq!(stats.context_used, None);
         assert!(!stats.context_is_kv_pool);
     }
 
