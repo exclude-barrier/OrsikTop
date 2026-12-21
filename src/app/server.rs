@@ -154,9 +154,14 @@ pub(crate) fn sync_server_set(
         // A server whose process identity changed while its endpoint stayed the
         // same is a known restart: start a fresh history boundary for it so
         // pre/post-restart throughput is never drawn as continuous.
-        for key in changed_identity_keys(server_list, &next_list) {
-            ui_state.reset_llm_history(&key);
-        }
+        invalidate_restarted_servers(
+            server_list,
+            &next_list,
+            registry,
+            selected,
+            snapshot,
+            ui_state,
+        );
 
         *llm_generation = llm_generation.wrapping_add(1);
         let _ = server_tx.send(LlmCommand::SetServers {
@@ -191,6 +196,25 @@ pub(crate) fn sync_server_set(
             server_identity_tx,
         );
         snapshot.gpu_map = GpuMapping::None;
+    }
+}
+
+/// A known identity change invalidates both the history and the currently
+/// displayed stats until a fresh sample from the new generation arrives.
+pub(super) fn invalidate_restarted_servers(
+    previous: &[ServerSpec],
+    next: &[ServerSpec],
+    registry: &mut BTreeMap<String, LlmStats>,
+    selected: &str,
+    snapshot: &mut DashboardSnapshot,
+    ui_state: &mut UiState,
+) {
+    for key in changed_identity_keys(previous, next) {
+        registry.remove(&key);
+        ui_state.reset_llm_history(&key);
+        if key == selected {
+            snapshot.llm = LlmStats::default();
+        }
     }
 }
 
