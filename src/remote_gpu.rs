@@ -356,8 +356,10 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         if !is_dcgm && !is_smi {
             continue;
         }
-        let uuid = metric_label(&sample, "uuid").or_else(|| metric_label(&sample, "UUID"));
-        let gpu_label = metric_label(&sample, "gpu");
+        let uuid = metric_label(&sample, "uuid")
+            .filter(|value| !value.is_empty())
+            .or_else(|| metric_label(&sample, "UUID").filter(|value| !value.is_empty()));
+        let gpu_label = metric_label(&sample, "gpu").filter(|value| !value.is_empty());
         // MIG instances and per-process series are not whole-GPU rows.
         if metric_label(&sample, "GPU_I_ID").is_some_and(|v| !v.is_empty())
             || metric_label(&sample, "gpu_instance_id").is_some()
@@ -374,7 +376,7 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         }
         let row = rows.entry(id.clone()).or_default();
         if row.gpu.device.uuid.is_none() {
-            if let Some(uuid) = uuid.filter(|u| !u.is_empty()) {
+            if let Some(uuid) = uuid {
                 row.gpu.device = DeviceId::new(None, Some(uuid));
             }
         }
@@ -790,6 +792,23 @@ process_cpu_seconds_total 3
         assert_eq!(gpus[1].index, 1);
         assert_eq!(gpus[1].utilization, Some(12.0));
         assert_eq!(gpus[1].memory_total_mib, None);
+    }
+
+    #[test]
+    fn exporter_uses_gpu_index_when_uuid_is_empty() {
+        let body = r#"
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID=""} 97
+DCGM_FI_DEV_GPU_UTIL{gpu="1",UUID=""} 12
+DCGM_FI_DEV_GPU_UTIL{gpu="",UUID=""} 18
+nvidia_smi_utilization_gpu_ratio{uuid=""} 0.1
+"#;
+        let gpus = parse_exporter(body);
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].index, 0);
+        assert_eq!(gpus[0].utilization, Some(97.0));
+        assert_eq!(gpus[1].index, 1);
+        assert_eq!(gpus[1].utilization, Some(12.0));
+        assert!(gpus.iter().all(|gpu| gpu.device.uuid.is_none()));
     }
 
     #[test]
