@@ -948,6 +948,24 @@ fn metrics_unavailable_panel_with_slots_keeps_context_unknown() {
 }
 
 #[test]
+fn metrics_unavailable_panel_shows_live_slot_prefill() {
+    let llm = LlmStats {
+        connected: true,
+        slots_available: true,
+        prompt_tps: Some(125.0),
+        error: "/metrics disabled; start llama.cpp with --metrics".to_string(),
+        ..Default::default()
+    };
+    let text = render_llm_panel(&llm, 90, 12);
+    assert!(text.contains("METRICS"), "{text}");
+    assert!(
+        text.contains("PREFILL") && text.contains("125 tok/s"),
+        "{text}"
+    );
+    assert!(!text.contains("DECODE"), "{text}");
+}
+
+#[test]
 fn metrics_unavailable_panel_never_claims_the_server_is_offline() {
     // A transient /metrics transport failure while /slots answers must not
     // render the contradictory pair LINK ONLINE + "LLAMA SERVER OFFLINE".

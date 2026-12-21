@@ -4,6 +4,10 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Short PREFILL and DECODE bursts remain visible in history graphs even when a subsequent zero falls within the same display column. Verified slot-derived live rates stay visible if the independent /metrics endpoint is unavailable.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

@@ -781,6 +781,21 @@ pub(super) fn draw_llm_metrics_unavailable(
         context_line,
     ];
 
+    if llm.slots_available && !llm.reconnecting {
+        // Live rates may still be measured from /slots even when the lifetime
+        // counters in /metrics are unavailable.
+        for (label, rate) in [
+            (" PREFILL    ", llm.prompt_tps),
+            (" DECODE     ", llm.generation_tps),
+        ] {
+            if let Some(rate) = rate.filter(|rate| rate.is_finite() && *rate >= 0.0) {
+                lines.push(Line::from(vec![
+                    label_span(label),
+                    value_span(&format!("{} tok/s", compact_rate(rate)), WHITE),
+                ]));
+            }
+        }
+    }
     if llm.slots_available && llm.slot_count > 1 {
         if let Some(overview) =
             llm_slot_overview_line(&llm.slot_overview, llm.context_slot_id, inner.width)

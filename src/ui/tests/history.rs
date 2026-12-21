@@ -373,3 +373,32 @@ fn narrow_history_pane_drops_avg_and_max_before_the_graph() {
     let graph = rows[start..start + 2].join("");
     assert!(graph.contains('█') || graph.contains('▁'), "{text}");
 }
+
+#[test]
+fn short_prefill_burst_survives_a_later_zero_in_the_same_column() {
+    use super::super::history::{resample_history, resample_history_with_peaks};
+    let now = Instant::now();
+    let mut history = VecDeque::from([
+        TimedSample {
+            at: now - Duration::from_secs(3),
+            value: 1950.0,
+        },
+        TimedSample {
+            at: now - Duration::from_secs(2),
+            value: 0.0,
+        },
+    ]);
+    // 7 columns cover 60 seconds; both observations fall inside the last
+    // column. Latest-only sampling erased the entire prompt burst.
+    assert_eq!(resample_history(&history, 7, now)[6], Some(0.0));
+    assert_eq!(
+        resample_history_with_peaks(&history, 7, now, true)[6],
+        Some(1950.0)
+    );
+    // A real outage still breaks the line rather than holding the peak.
+    history.push_back(TimedSample {
+        at: now - Duration::from_secs(1),
+        value: f64::NAN,
+    });
+    assert_eq!(resample_history_with_peaks(&history, 7, now, true)[6], None);
+}

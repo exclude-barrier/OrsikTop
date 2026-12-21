@@ -124,12 +124,14 @@ pub(super) fn draw_llm_rate_history_column(
         inner.height.saturating_sub(1),
     );
     frame.render_widget(
-        Paragraph::new(trend_lines_scaled(
+        Paragraph::new(trend_lines_range(
             history,
             graph.width as usize,
             graph.height as usize,
             color,
+            0.0,
             scale,
+            true,
         )),
         graph,
     );
@@ -548,6 +550,7 @@ fn draw_history_lane(frame: &mut Frame, area: Rect, lane: &HistoryLane<'_>, colu
             lane.color,
             low,
             high,
+            lane.rate,
         )),
         graph,
     );
@@ -599,16 +602,17 @@ pub(super) fn trend_lines_scaled(
     color: Color,
     scale_max: f64,
 ) -> Vec<Line<'static>> {
-    trend_lines_range(history, width, height, color, 0.0, scale_max)
+    trend_lines_range(history, width, height, color, 0.0, scale_max, false)
 }
 
-pub(super) fn trend_lines_range(
+fn trend_lines_range(
     history: &VecDeque<TimedSample>,
     width: usize,
     height: usize,
     color: Color,
     scale_min: f64,
     scale_max: f64,
+    preserve_peaks: bool,
 ) -> Vec<Line<'static>> {
     // Filled area graph: one column per cell, eight vertical steps per row
     // (▁…█). Rows fade from a dim tint of the color at the bottom to the full
@@ -617,7 +621,7 @@ pub(super) fn trend_lines_range(
     let width = width.max(1);
     let height = height.max(1);
     let span = (scale_max - scale_min).max(f64::EPSILON);
-    let columns = resample_history(history, width, Instant::now());
+    let columns = resample_history_with_peaks(history, width, Instant::now(), preserve_peaks);
     let sub_height = height * 8;
     // Every measured column keeps at least the lowest step, so an idle
     // series reads as one continuous floor line instead of empty space. A
@@ -686,10 +690,23 @@ pub(super) fn fade_toward_background(color: Color, amount: f64) -> Color {
     }
 }
 
+#[cfg(test)]
 pub(super) fn resample_history(
     history: &VecDeque<TimedSample>,
     columns: usize,
     now: Instant,
+) -> Vec<Option<f64>> {
+    resample_history_with_peaks(history, columns, now, false)
+}
+
+/// Rate graphs retain the measured peak within each display column so a short
+/// prompt-processing burst cannot disappear behind a later zero. A missing
+/// reading breaks the line; never bridge an outage with a remembered peak.
+pub(super) fn resample_history_with_peaks(
+    history: &VecDeque<TimedSample>,
+    columns: usize,
+    now: Instant,
+    preserve_peaks: bool,
 ) -> Vec<Option<f64>> {
     let columns = columns.max(1);
     let window_secs = HISTORY_WINDOW.as_secs_f64();
@@ -714,15 +731,19 @@ pub(super) fn resample_history(
             x as f64 / (columns - 1) as f64 * window_secs
         };
 
+        let mut peak: Option<f64> = None;
         while let Some(&(offset, sample)) = points.peek() {
             if offset > target {
                 break;
             }
             current = sample;
+            if preserve_peaks {
+                peak = sample.map(|value| peak.map_or(value, |prior| prior.max(value)));
+            }
             points.next();
         }
 
-        *value = current;
+        *value = peak.or(current);
     }
 
     result
@@ -770,7 +791,10 @@ pub(super) fn observe_llm_into(history: &mut LlmHistory, llm: &LlmStats, now: In
         history.connected_since = None;
         history.connected_flash_until = None;
     }
-    let fresh = llm.connected && !llm.reconnecting && llm.metrics_available;
+    // The monitor also derives live rates from verified /slots deltas.
+    // A failed /metrics call does not invalidate those independent readings.
+    let fresh =
+        llm.connected && !llm.reconnecting && (llm.metrics_available || llm.slots_available);
     for (points, rate) in [
         (&mut history.prefill, llm.prompt_tps),
         (&mut history.decode, llm.generation_tps),
