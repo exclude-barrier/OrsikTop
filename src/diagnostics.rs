@@ -217,6 +217,10 @@ fn cpu_section(out: &mut String, sys: &impl crate::system::Sys, logical: usize) 
         "  hybrid     : {}\n",
         if topology.is_hybrid() {
             "yes (P/E minibar)"
+        } else if topology.core_kinds.is_empty()
+            || topology.core_kinds.contains(&CpuCoreKind::Unknown)
+        {
+            "unknown (P/E classes unavailable)"
         } else {
             "no"
         }
@@ -954,6 +958,19 @@ mod tests {
             },
         ]);
         assert_eq!(describe_mapping(&multi), "multi (2 devices)");
+    }
+
+    #[test]
+    fn cpu_section_does_not_claim_homogeneous_when_core_classes_are_unknown() {
+        let fixture = crate::system::FixtureSys::default();
+        let mut out = String::new();
+        cpu_section(&mut out, &fixture, 4);
+        assert!(out.contains("classes    : P=— E=— LP=—"), "{out}");
+        assert!(
+            out.contains("hybrid     : unknown (P/E classes unavailable)"),
+            "{out}"
+        );
+        assert!(!out.contains("hybrid     : no\n"), "{out}");
     }
 
     #[test]
