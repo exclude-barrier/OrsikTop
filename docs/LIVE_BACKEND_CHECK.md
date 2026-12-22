@@ -45,7 +45,7 @@ export ORSIKTOP_LIVE_PROMPT=/path/to/tokenizer-sized-prompt.txt
 cargo test --locked live_long_context_backend -- --ignored --nocapture
 ```
 
-The test confirms backend identity, samples OrsikTop's real monitor every
+The test confirms backend identity. Strata uses `/v1/chat/completions` (the legacy `/v1/completions` route is not available on verified Strata 0.1.79), and its reported engine version and configured context must match the test configuration. Other backends use `/v1/completions`; their version remains operator-supplied. The harness samples OrsikTop's real monitor every
 250 ms plus HTTP latency during one completion, checks rate provenance and
 finiteness, and verifies the returned prompt-token count rather than estimating
 it from file size. It reports whether live prefill, request mean, decode and

@@ -3,6 +3,52 @@ use super::super::*;
 use crate::domain::ServerBackend;
 use serde_json::json;
 
+fn live_request(backend: ServerBackend, model: &str, prompt: &str) -> (&'static str, Value) {
+    if backend == ServerBackend::Strata {
+        // Strata exposes chat completions, not the legacy completions route.
+        (
+            "v1/chat/completions",
+            json!({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 128,
+                "temperature": 0.0,
+                "stream": false
+            }),
+        )
+    } else {
+        (
+            "v1/completions",
+            json!({
+                "model": model,
+                "prompt": prompt,
+                "max_tokens": 128,
+                "temperature": 0.0,
+                "stream": false
+            }),
+        )
+    }
+}
+
+#[test]
+fn live_request_uses_backend_supported_route() {
+    let (path, body) = live_request(ServerBackend::Strata, "model", "prompt");
+    assert_eq!(path, "v1/chat/completions");
+    assert_eq!(body["messages"][0]["role"], "user");
+    assert_eq!(body["messages"][0]["content"], "prompt");
+    assert!(body.get("prompt").is_none());
+    for backend in [
+        ServerBackend::LlamaCpp,
+        ServerBackend::Sglang,
+        ServerBackend::Vllm,
+    ] {
+        let (path, body) = live_request(backend, "model", "prompt");
+        assert_eq!(path, "v1/completions");
+        assert_eq!(body["prompt"], "prompt");
+        assert!(body.get("messages").is_none());
+    }
+}
+
 #[test]
 #[ignore = "requires a running local backend and a tokenizer-sized prompt file"]
 fn live_long_context_backend() {
@@ -35,16 +81,28 @@ fn live_long_context_backend() {
         .timeout(Duration::from_secs(1800))
         .build()
         .unwrap();
-    let body = json!({
-        "model": model,
-        "prompt": prompt,
-        "max_tokens": 128,
-        "temperature": 0.0,
-        "stream": false
-    });
-    let request = client
-        .post(endpoint_url(&endpoint, "v1/completions"))
-        .json(&body);
+    if expected == ServerBackend::Strata {
+        let metrics = client
+            .get(endpoint_url(&endpoint, "metrics"))
+            .send()
+            .expect("Strata metrics request failed")
+            .error_for_status()
+            .expect("Strata metrics endpoint unavailable")
+            .json::<Value>()
+            .expect("Strata metrics are not JSON");
+        assert_eq!(
+            metrics["engine"]["version"].as_str(),
+            Some(version.as_str()),
+            "Strata server version does not match the requested test version"
+        );
+        assert_eq!(
+            metrics["engine"]["context"].as_u64(),
+            Some(window),
+            "Strata configured context does not match the requested test window"
+        );
+    }
+    let (path, body) = live_request(expected, &model, &prompt);
+    let request = client.post(endpoint_url(&endpoint, path)).json(&body);
     let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
         Ok(key) => request.bearer_auth(key),
         Err(_) => request,
@@ -107,4 +165,63 @@ fn live_long_context_backend() {
         decode,
         "no live decode observed; repeat with a longer response"
     );
+}
+
+/// Bounded, read-only sampling of a real backend. No inference request is
+/// submitted: this can run while a server is idle or serving other clients.
+#[test]
+#[ignore = "requires a running local backend; 60 seconds of read-only sampling"]
+fn live_monitor_read_only_soak() {
+    let endpoint = std::env::var("ORSIKTOP_LIVE_SERVER").expect("ORSIKTOP_LIVE_SERVER");
+    assert!(
+        endpoint_is_loopback(&endpoint),
+        "use a local inference server"
+    );
+    let mut monitor = LlamaMonitor::new(&endpoint).unwrap();
+    let first = monitor.sample();
+    assert!(first.connected && first.metrics_available);
+    let backend = first.backend;
+    assert_ne!(backend, ServerBackend::Unknown);
+
+    let duration = Duration::from_secs(60);
+    let cadence = Duration::from_millis(500);
+    let start = Instant::now();
+    let mut latencies = Vec::new();
+    let mut good = 0;
+    let mut invalid_rates = 0;
+    while start.elapsed() < duration {
+        let began = Instant::now();
+        let sample = monitor.sample();
+        latencies.push(began.elapsed());
+        if sample.connected && sample.metrics_available && sample.backend == backend {
+            good += 1;
+        }
+        for (rate, source) in [
+            (sample.prompt_tps, sample.prompt_rate_source),
+            (sample.generation_tps, sample.generation_rate_source),
+        ] {
+            if rate.is_some() != source.is_some()
+                || rate.is_some_and(|value| !value.is_finite() || value < 0.0)
+            {
+                invalid_rates += 1;
+            }
+        }
+        thread::sleep(cadence.saturating_sub(began.elapsed()));
+    }
+
+    assert!(!latencies.is_empty());
+    latencies.sort_unstable();
+    let count = latencies.len();
+    let average_ms =
+        latencies.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / count as f64;
+    let p95 = latencies[(count * 95).div_ceil(100) - 1];
+    let max = latencies[count - 1];
+    println!(
+        "backend={backend:?} seconds={:.2} samples={count} good={good} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
+        start.elapsed().as_secs_f64(),
+        p95.as_secs_f64() * 1000.0,
+        max.as_secs_f64() * 1000.0
+    );
+    assert_eq!(good, count, "backend or metrics lost during soak");
+    assert_eq!(invalid_rates, 0, "invalid telemetry rate/provenance");
 }

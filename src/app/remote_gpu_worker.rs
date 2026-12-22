@@ -529,6 +529,80 @@ mod tests {
         assert!(err.contains("no GPU metrics"));
     }
 
+    /// Exercise the actual polling worker and app-side state through an
+    /// outage, a malformed response, a fresh sample and bounded shutdown.
+    #[test]
+    fn exporter_worker_recovers_after_errors_and_expires_silent_data() {
+        let mock = crate::testutil::spawn_backend(|path, n| {
+            assert_eq!(path, "/metrics");
+            let body = |used| {
+                format!(
+                    "DCGM_FI_DEV_FB_USED{{gpu=\"0\",UUID=\"GPU-a\"}} {used}\n\
+                     DCGM_FI_DEV_FB_FREE{{gpu=\"0\",UUID=\"GPU-a\"}} 3000\n"
+                )
+            };
+            match n {
+                0 => (200, "text/plain", body(1000)),
+                1 => (503, "text/plain", "unavailable".into()),
+                2 => (200, "text/plain", "node_load1 1\n".into()),
+                _ => (200, "text/plain", body(2000)),
+            }
+        });
+        let source = crate::remote_gpu::parse_source(mock.base()).unwrap();
+        let mut host = crate::remote_gpu::RemoteGpuHost::new(&source);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = crate::app::snapshot_channel(16);
+        let workers = spawn_remote_gpu_workers(
+            std::slice::from_ref(&source),
+            Arc::new(AtomicU64::new(250)),
+            Arc::clone(&stop),
+            tx,
+        );
+
+        // Always stop/join the worker before asserting on received updates.
+        let updates: Vec<_> = (0..4)
+            .map(|_| rx.recv_timeout(Duration::from_secs(3)))
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(workers.len(), 1);
+        for worker in workers {
+            super::super::join_bounded(worker, "exporter test", Duration::from_secs(4)).unwrap();
+        }
+
+        let mut updates = updates.into_iter().map(Result::unwrap);
+        let (first_at, first) = updates.next().unwrap();
+        assert_eq!(first.key, source.key);
+        host.apply(first, first_at);
+        assert!(host.is_live());
+        assert_eq!(host.gpus[0].memory_used_mib, Some(1000.0));
+
+        let (error_at, error) = updates.next().unwrap();
+        assert_eq!(error.key, source.key);
+        host.apply(error, error_at);
+        assert!(!host.is_live());
+        assert!(host.gpus.is_empty());
+        assert!(host.error.contains("HTTP 503"));
+        assert_eq!(host.updated, Some(first_at));
+
+        let (malformed_at, malformed) = updates.next().unwrap();
+        host.apply(malformed, malformed_at);
+        assert!(!host.is_live());
+        assert!(host.error.contains("no GPU metrics"));
+        assert_eq!(host.updated, Some(first_at));
+
+        let (fresh_at, fresh) = updates.next().unwrap();
+        assert_eq!(fresh.key, source.key);
+        assert!(fresh_at > first_at);
+        host.apply(fresh, fresh_at);
+        assert!(host.is_live());
+        assert_eq!(host.gpus[0].memory_used_mib, Some(2000.0));
+        assert_eq!(host.updated, Some(fresh_at));
+        host.expire(fresh_at + Duration::from_secs(2), 1000);
+        assert!(!host.is_live());
+        assert!(host.gpus.is_empty());
+        assert!(host.error.contains("no data"));
+    }
+
     #[test]
     fn errors_are_truncated_and_redacted() {
         let long = "x".repeat(400);

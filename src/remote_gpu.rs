@@ -19,7 +19,7 @@
 //! Everything here is pure: parsing, matching and aggregation. The worker
 //! threads live in `app::remote_gpu_worker`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::domain::{DeviceId, GpuStats, HostGpuLoad, ServerSummary};
@@ -380,16 +380,17 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
                 row.gpu.device = DeviceId::new(None, Some(uuid));
             }
         }
-        if !row.has_index {
-            let index = if is_dcgm {
-                gpu_label.clone()
-            } else {
-                metric_label(&sample, "index")
-            };
-            if let Some(index) = index.and_then(|value| value.parse::<u32>().ok()) {
-                row.gpu.index = index;
-                row.has_index = true;
+        let index = if is_dcgm {
+            gpu_label.clone()
+        } else {
+            metric_label(&sample, "index")
+        };
+        if let Some(index) = index.and_then(|value| value.parse::<u32>().ok()) {
+            if row.has_index && row.gpu.index != index {
+                return Vec::new();
             }
+            row.gpu.index = index;
+            row.has_index = true;
         }
         if row.gpu.name.is_empty() {
             if let Some(model) = metric_label(&sample, "modelName")
@@ -470,6 +471,17 @@ pub(crate) fn parse_exporter(body: &str) -> Vec<GpuStats> {
         {
             return Vec::new();
         }
+    }
+    // An index-only row and a UUID row can describe the same device.
+    // Reject ambiguous identities rather than double-counting VRAM or
+    // merging rows on an ordinal alone. Unknown indices are not evidence.
+    let mut indices = BTreeSet::new();
+    if rows
+        .values()
+        .filter(|row| row.seen && row.has_index)
+        .any(|row| !indices.insert(row.gpu.index))
+    {
+        return Vec::new();
     }
     let mut out: Vec<GpuStats> = rows
         .into_values()
@@ -1021,6 +1033,34 @@ DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a",Hostname="box1"} 10
 DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a",Hostname="box2"} 90
 "#;
         assert!(parse_exporter(body).is_empty());
+    }
+
+    #[test]
+    fn exporter_rejects_mixed_uuid_and_index_rows_for_one_gpu() {
+        let body = r#"
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a"} 10
+DCGM_FI_DEV_FB_USED{gpu="0"} 1000
+DCGM_FI_DEV_FB_FREE{gpu="0"} 23000
+"#;
+        assert!(parse_exporter(body).is_empty());
+    }
+
+    #[test]
+    fn exporter_rejects_conflicting_indices_for_one_uuid() {
+        let body = r#"
+DCGM_FI_DEV_GPU_UTIL{gpu="0",UUID="GPU-a"} 10
+DCGM_FI_DEV_FB_USED{gpu="1",UUID="GPU-a"} 1000
+"#;
+        assert!(parse_exporter(body).is_empty());
+    }
+
+    #[test]
+    fn exporter_does_not_confuse_unknown_indices_with_explicit_zero() {
+        let body = r#"
+nvidia_smi_gpu_info{uuid="a",index="0"} 1
+nvidia_smi_utilization_gpu_ratio{uuid="b"} 0.1
+"#;
+        assert_eq!(parse_exporter(body).len(), 2);
     }
 
     #[test]
