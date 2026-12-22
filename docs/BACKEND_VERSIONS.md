@@ -125,9 +125,20 @@ nie als `0` erfunden.
 
 Verifiziert gegen Strata-Build **`0.1.40`** (`src/strata.rs:18`, Test
 `maps_the_verified_strata_schema` `src/strata.rs:439`, „Shape captured from
-Strata 0.1.40 (values synthetic)"). Live belegt ist nur dieser Build (Box nicht
-benannt, Commit-Text `0629648`; siehe `docs/LIVE_VS_FIXTURE.md`). Ein Fixture ist
-kein Live-Wert.
+Strata 0.1.40 (values synthetic)"). Am historischen Stand war nur dieser Build live belegt (Box nicht benannt,
+Commit-Text `0629648`; siehe `docs/LIVE_VS_FIXTURE.md`). Ein Fixture ist kein
+Live-Wert.
+
+**Live-Nachtrag 22.12.2026 (Roadmap v1.0, PR #169):** Strata **0.1.79** wurde auf
+cf-desktop (Windows 11, RTX 4090, Qwen4 35B-A3B UD Q4_K_M) mit tatsächlich
+konfiguriertem 256-Ki-Fenster geprüft. Je 251071 Eingabe- und 128 Ausgabetokens
+im Cold-/Warm-Lauf; Wiederverwendung 0 bzw. 251067 Tokens laut Server-Metrik.
+Live-Decode mit `StrataWindow` beobachtet; Live-Prefill-Delta nicht verfügbar,
+separat ausgewiesener Anfragemittelwert vorhanden. Zusätzlich 120/120 erfolgreiche
+rein lesende Monitor-Abfragen über 60 s, ohne neue Inferenzanfrage. Das belegt
+die beobachteten Pfade, nicht alle Felder dieser historischen Schemadokumentation.
+128 Ki, andere Backends und aktive Langzeitlast bleiben offen. Konkrete
+Commit- und Testnachweise: [ROADMAP_1_0.md](ROADMAP_1_0.md).
 
 ### 3.2 Kanonisches Mapping (Strata → OrsikTop)
 
