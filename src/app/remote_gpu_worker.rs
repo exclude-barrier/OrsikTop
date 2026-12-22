@@ -566,8 +566,7 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         assert_eq!(workers.len(), 1);
         for worker in workers {
-            super::super::join_bounded(worker, "exporter test", Duration::from_secs(4))
-                .unwrap();
+            super::super::join_bounded(worker, "exporter test", Duration::from_secs(4)).unwrap();
         }
 
         let mut updates = updates.into_iter().map(Result::unwrap);
