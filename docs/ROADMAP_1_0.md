@@ -1,0 +1,43 @@
+# Roadmap to OrsikTop 1.0
+
+Updated: 2026-12-22. Baseline: v0.9.0, `1e7100b`; Linux CI 757 passed, 11 ignored, 7 Python tests passed. Windows and MSRV CI green. This is the active release sequence, not a claim that hardware coverage is complete. See [engineering backlog](ENGINEERING_BACKLOG.md) for historical findings.
+
+## 0.9.1 — Telemetry correctness
+
+- [ ] Reject ambiguous remote exporter identities (duplicate explicit GPU index across identities, inconsistent index for one identity); add regression tests.
+- [ ] Verify remote worker error/reconnect/staleness paths and record any additional concrete regressions.
+- [ ] Check Windows download links in release documentation and release gate.
+- [ ] Complete Linux/Windows/MSRV CI, audit and package checks.
+
+## 0.9.2 — Real inference verification
+
+- [ ] Harden the opt-in live test's evidence (operator-supplied version is not independently verified; record actual build identity where observable).
+- [ ] On cf-desktop, inventory OS, driver, GPU, VRAM, running backend and model without exposing credentials. Use the existing live checks in [LIVE_BACKEND_CHECK.md](LIVE_BACKEND_CHECK.md).
+- [ ] Run llama.cpp and Strata cold/warm 128 Ki and 256 Ki token-context checks when the configured model and available memory support them. Record actual prompt usage, phase, rate provenance, nonnegative finite rates, gaps, and backend version. Do not silently downgrade context.
+- [ ] Check SGLang/vLLM live when supported on available hosts; record unavailable hardware/software as blocked, not passed.
+- [ ] Record real-system overhead/soak versus fixture baseline.
+
+## 0.9.3 — Hardware and remote sources
+
+- [ ] Physical Windows NVIDIA validation on cf-desktop (if Windows is active) with NVML, processes, clocks and CLI diagnostics.
+- [ ] Linux NVIDIA validation on cf-desktop if Linux is active; use a separate host or approved boot plan for other OS coverage.
+- [ ] SSH and exporter source tests with a real NVIDIA GPU; compare readings to independent nvidia-smi, check host matching, disconnect/reconnect, stale data and shutdown.
+- [ ] Intel Arc 140V laptop validation if accessible; remaining AMD/MIG/multi-GPU/RAPL coverage recorded according to [HARDWARE_TEST_MATRIX.md](HARDWARE_TEST_MATRIX.md). Never claim hardware coverage from fixtures.
+
+## 1.0.0 RC — Release readiness
+
+- [ ] Long-running real-server soak; bounded worker/queue and memory behavior.
+- [ ] Verify clean installs, upgrades, checksums, attestations and Windows portable package.
+- [ ] Triage any remaining reproducible critical/major bugs; no speculative rewrites.
+- [ ] Update compatibility documentation with only confirmed results, explicit limitations, and test evidence.
+
+## 1.0.0 — Stable release
+
+- [ ] All required gates green, no known critical telemetry correctness issues, verified primary supported paths or prominently documented limitations.
+- [ ] Human review of RC and explicit approval to tag/publish. No automatic release merely because CI passes.
+
+## Execution
+
+Use isolated branches and reviewable PRs; keep main unchanged until review. Verify fmt, check, clippy, tests, release-script tests as applicable and CI per [DEVELOPMENT.md](DEVELOPMENT.md). Attach evidence with commit SHA and sanitized output. Mark only demonstrated items done; record blockers explicitly.
+
+Hardware access: cf-desktop (RTX 4090, i9-12900K, 64 GB RAM) requires authorized remote execution. Prefer an enrolled agent constrained to the test workspace or manually started, trusted tests on a restricted private runner; never attach a persistent personal-computer runner to arbitrary public PR execution. Do not expose SSH or metrics ports publicly, share secrets, reboot, interrupt running jobs, or install software without approval. Use disposable worktrees and bounded inference jobs. Access is currently blocked pending enrollment.
