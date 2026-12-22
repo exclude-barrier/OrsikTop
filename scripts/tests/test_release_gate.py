@@ -36,6 +36,11 @@ class ReleaseGateTests(unittest.TestCase):
                       release_jobs["attest-windows"])
         self.assertIn("needs.attest-windows.result == 'success'", release_jobs["host"])
         self.assertIn("name: windows-portable", release_jobs["host"])
+        self.assertIn("RELEASE_TAG:", release_jobs["host"])
+        self.assertIn("releases/download/%s/orsiktop-x86_64-pc-windows-msvc.zip)",
+                      release_jobs["host"])
+        self.assertIn("releases/download/%s/orsiktop-x86_64-pc-windows-msvc.zip.sha256)",
+                      release_jobs["host"])
         ci_jobs = jobs(ci)
         self.assertIn("msrv", ci_jobs)
         self.assertIn("cargo check --locked --all-targets", ci_jobs["msrv"])
@@ -64,6 +69,7 @@ class ReleaseGateTests(unittest.TestCase):
             (release.replace("needs: [validate]", "needs: []"), ci),
             (release.replace("always() && needs.validate.result == 'success' &&", "always() &&"), ci),
             (release.replace("needs.attest-windows.result == 'success'", "true"), ci),
+            (release.replace("releases/download/%s/orsiktop-x86_64-pc-windows-msvc.zip)", "missing)"), ci),
             (release, ci.replace("cargo deny check", "echo skipped")),
             (release, ci.replace("denyWarnings: true", "denyWarnings: false")),
             (release, ci.replace("run: cargo test", "if: false\n        run: cargo test")),
