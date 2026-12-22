@@ -173,7 +173,10 @@ fn live_long_context_backend() {
 #[ignore = "requires a running local backend; 60 seconds of read-only sampling"]
 fn live_monitor_read_only_soak() {
     let endpoint = std::env::var("ORSIKTOP_LIVE_SERVER").expect("ORSIKTOP_LIVE_SERVER");
-    assert!(endpoint_is_loopback(&endpoint), "use a local inference server");
+    assert!(
+        endpoint_is_loopback(&endpoint),
+        "use a local inference server"
+    );
     let mut monitor = LlamaMonitor::new(&endpoint).unwrap();
     let first = monitor.sample();
     assert!(first.connected && first.metrics_available);
