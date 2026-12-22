@@ -253,6 +253,22 @@ fn run_ssh(
     stop: &AtomicBool,
     tx: &UpdateSender,
 ) {
+    run_ssh_with(key, destination, port, refresh_ms, stop, tx, |args| {
+        ssh_command(args).spawn()
+    });
+}
+
+// Keep process creation injectable so tests can exercise the real stream
+// lifecycle without changing global PATH or connecting to an SSH host.
+fn run_ssh_with(
+    key: &str,
+    destination: &str,
+    port: Option<u16>,
+    refresh_ms: &AtomicU64,
+    stop: &AtomicBool,
+    tx: &UpdateSender,
+    mut spawn_child: impl FnMut(&[String]) -> std::io::Result<Child>,
+) {
     let send_error = |error: String| {
         publish(
             tx,
@@ -270,7 +286,7 @@ fn run_ssh(
         // in the app loop expects.
         let stream_interval = interval(refresh_ms);
         let args = ssh_args(destination, port, Some(stream_interval.as_millis() as u64));
-        let mut child = match ssh_command(&args).spawn() {
+        let mut child = match spawn_child(&args) {
             Ok(child) => child,
             Err(err) => {
                 if !send_error(truncate(&format!("cannot start ssh: {err}"))) {
@@ -669,6 +685,102 @@ mod hardening_tests {
         assert!(child.try_wait().unwrap().is_none());
         stop_child(&mut child);
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_worker_retries_spawn_failure_eof_and_silence() {
+        let source = crate::remote_gpu::parse_source("ssh://fixture-host").unwrap();
+        let key = source.key.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (tx, rx) = crate::app::snapshot_channel(16);
+        let worker = thread::spawn(move || {
+            let mut attempts = 0;
+            run_ssh_with(
+                &key,
+                "fixture-host",
+                None,
+                &AtomicU64::new(250),
+                &worker_stop,
+                &tx,
+                |_| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        return Err(std::io::Error::other("fixture spawn unavailable"));
+                    }
+                    // First stream emits a complete sample then closes. The
+                    // second goes silent; the third stays alive until stopped.
+                    let (used, tail) = match attempts {
+                        2 => (1000, "exit 0"),
+                        3 => (2000, "exec sleep 30"),
+                        _ => (3000, "exec sleep 30"),
+                    };
+                    let line = format!("1, 0, GPU-a, RTX, 10, 0, {used}, 24000, 50, 100, 450, P2, 1, 1, 30");
+                    Command::new("sh")
+                        .args(["-c", &format!("printf '%s\\n' '{line}'; {tail}")])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                },
+            );
+        });
+
+        let mut updates = Vec::new();
+        for timeout_secs in [4, 8, 4, 8, 20, 8] {
+            let result = rx.recv_timeout(Duration::from_secs(timeout_secs));
+            if result.is_err() {
+                break;
+            }
+            updates.push(result.unwrap());
+        }
+        stop.store(true, Ordering::Relaxed);
+        super::super::join_bounded(worker, "ssh fixture", Duration::from_secs(4)).unwrap();
+
+        assert_eq!(updates.len(), 6, "missing SSH lifecycle observations");
+        let mut host = crate::remote_gpu::RemoteGpuHost::new(&source);
+        let mut updates = updates.into_iter();
+        let (spawn_at, error) = updates.next().unwrap();
+        host.apply(error, spawn_at);
+        assert!(host.error.contains("cannot start ssh"));
+        assert!(!host.is_live());
+
+        let (first_at, first) = updates.next().unwrap();
+        host.apply(first, first_at);
+        assert!(host.is_live());
+        assert_eq!(host.gpus[0].memory_used_mib, Some(1000.0));
+
+        let (eof_at, eof) = updates.next().unwrap();
+        host.apply(eof, eof_at);
+        assert!(host.gpus.is_empty());
+        assert!(host.error.contains("ssh"));
+        assert_eq!(host.updated, Some(first_at));
+
+        let (second_at, second) = updates.next().unwrap();
+        host.apply(second, second_at);
+        assert!(host.is_live());
+        assert_eq!(host.gpus[0].memory_used_mib, Some(2000.0));
+        assert!(second_at.duration_since(eof_at) >= BACKOFF_MIN);
+
+        // The app must independently expire a silent source before the
+        // worker's longer SSH timeout has fired.
+        host.expire(second_at + Duration::from_secs(2), 1000);
+        assert!(!host.is_live());
+        assert!(host.gpus.is_empty());
+
+        let (silent_at, silent) = updates.next().unwrap();
+        assert!(silent_at.duration_since(second_at) >= Duration::from_secs(14));
+        host.apply(silent, silent_at);
+        assert!(host.error.contains("no complete GPU sample before timeout"));
+        assert_eq!(host.updated, Some(second_at));
+
+        let (fresh_at, fresh) = updates.next().unwrap();
+        host.apply(fresh, fresh_at);
+        assert!(host.is_live());
+        assert_eq!(host.gpus[0].memory_used_mib, Some(3000.0));
+        assert_eq!(host.updated, Some(fresh_at));
+        assert!(fresh_at.duration_since(silent_at) >= BACKOFF_MIN);
     }
 
     #[test]
