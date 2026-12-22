@@ -3,6 +3,52 @@ use super::super::*;
 use crate::domain::ServerBackend;
 use serde_json::json;
 
+fn live_request(backend: ServerBackend, model: &str, prompt: &str) -> (&'static str, Value) {
+    if backend == ServerBackend::Strata {
+        // Strata exposes chat completions, not the legacy completions route.
+        (
+            "v1/chat/completions",
+            json!({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 128,
+                "temperature": 0.0,
+                "stream": false
+            }),
+        )
+    } else {
+        (
+            "v1/completions",
+            json!({
+                "model": model,
+                "prompt": prompt,
+                "max_tokens": 128,
+                "temperature": 0.0,
+                "stream": false
+            }),
+        )
+    }
+}
+
+#[test]
+fn live_request_uses_backend_supported_route() {
+    let (path, body) = live_request(ServerBackend::Strata, "model", "prompt");
+    assert_eq!(path, "v1/chat/completions");
+    assert_eq!(body["messages"][0]["role"], "user");
+    assert_eq!(body["messages"][0]["content"], "prompt");
+    assert!(body.get("prompt").is_none());
+    for backend in [
+        ServerBackend::LlamaCpp,
+        ServerBackend::Sglang,
+        ServerBackend::Vllm,
+    ] {
+        let (path, body) = live_request(backend, "model", "prompt");
+        assert_eq!(path, "v1/completions");
+        assert_eq!(body["prompt"], "prompt");
+        assert!(body.get("messages").is_none());
+    }
+}
+
 #[test]
 #[ignore = "requires a running local backend and a tokenizer-sized prompt file"]
 fn live_long_context_backend() {
@@ -35,16 +81,28 @@ fn live_long_context_backend() {
         .timeout(Duration::from_secs(1800))
         .build()
         .unwrap();
-    let body = json!({
-        "model": model,
-        "prompt": prompt,
-        "max_tokens": 128,
-        "temperature": 0.0,
-        "stream": false
-    });
-    let request = client
-        .post(endpoint_url(&endpoint, "v1/completions"))
-        .json(&body);
+    if expected == ServerBackend::Strata {
+        let metrics = client
+            .get(endpoint_url(&endpoint, "metrics"))
+            .send()
+            .expect("Strata metrics request failed")
+            .error_for_status()
+            .expect("Strata metrics endpoint unavailable")
+            .json::<Value>()
+            .expect("Strata metrics are not JSON");
+        assert_eq!(
+            metrics["engine"]["version"].as_str(),
+            Some(version.as_str()),
+            "Strata server version does not match the requested test version"
+        );
+        assert_eq!(
+            metrics["engine"]["context"].as_u64(),
+            Some(window),
+            "Strata configured context does not match the requested test window"
+        );
+    }
+    let (path, body) = live_request(expected, &model, &prompt);
+    let request = client.post(endpoint_url(&endpoint, path)).json(&body);
     let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
         Ok(key) => request.bearer_auth(key),
         Err(_) => request,
