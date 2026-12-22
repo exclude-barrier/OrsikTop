@@ -166,3 +166,59 @@ fn live_long_context_backend() {
         "no live decode observed; repeat with a longer response"
     );
 }
+
+/// Bounded, read-only sampling of a real backend. No inference request is
+/// submitted: this can run while a server is idle or serving other clients.
+#[test]
+#[ignore = "requires a running local backend; 60 seconds of read-only sampling"]
+fn live_monitor_read_only_soak() {
+    let endpoint = std::env::var("ORSIKTOP_LIVE_SERVER").expect("ORSIKTOP_LIVE_SERVER");
+    assert!(endpoint_is_loopback(&endpoint), "use a local inference server");
+    let mut monitor = LlamaMonitor::new(&endpoint).unwrap();
+    let first = monitor.sample();
+    assert!(first.connected && first.metrics_available);
+    let backend = first.backend;
+    assert_ne!(backend, ServerBackend::Unknown);
+
+    let duration = Duration::from_secs(60);
+    let cadence = Duration::from_millis(500);
+    let start = Instant::now();
+    let mut latencies = Vec::new();
+    let mut good = 0;
+    let mut invalid_rates = 0;
+    while start.elapsed() < duration {
+        let began = Instant::now();
+        let sample = monitor.sample();
+        latencies.push(began.elapsed());
+        if sample.connected && sample.metrics_available && sample.backend == backend {
+            good += 1;
+        }
+        for (rate, source) in [
+            (sample.prompt_tps, sample.prompt_rate_source),
+            (sample.generation_tps, sample.generation_rate_source),
+        ] {
+            if rate.is_some() != source.is_some()
+                || rate.is_some_and(|value| !value.is_finite() || value < 0.0)
+            {
+                invalid_rates += 1;
+            }
+        }
+        thread::sleep(cadence.saturating_sub(began.elapsed()));
+    }
+
+    assert!(!latencies.is_empty());
+    latencies.sort_unstable();
+    let count = latencies.len();
+    let average_ms =
+        latencies.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / count as f64;
+    let p95 = latencies[(count * 95).div_ceil(100) - 1];
+    let max = latencies[count - 1];
+    println!(
+        "backend={backend:?} seconds={:.2} samples={count} good={good} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
+        start.elapsed().as_secs_f64(),
+        p95.as_secs_f64() * 1000.0,
+        max.as_secs_f64() * 1000.0
+    );
+    assert_eq!(good, count, "backend or metrics lost during soak");
+    assert_eq!(invalid_rates, 0, "invalid telemetry rate/provenance");
+}
