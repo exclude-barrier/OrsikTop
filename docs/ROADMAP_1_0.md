@@ -7,7 +7,7 @@ Updated: 2026-12-22. Baseline: v0.9.0, `1e7100b`; Linux CI 757 passed, 11 ignore
 - [x] Reject ambiguous remote exporter identities (duplicate explicit GPU index across identities, inconsistent index for one identity); add regression tests.
 - [ ] Verify remote worker error/reconnect/staleness paths and record any additional concrete regressions.
 - [ ] Check Windows download links in release documentation and release gate.
-- [ ] Complete Linux/Windows/MSRV CI, audit and package checks.
+- [x] Complete Linux/Windows/MSRV CI, audit and package checks for the initial GPU-identity fix (repeat for subsequent changes).
 
 ## 0.9.2 — Real inference verification
 
@@ -45,8 +45,8 @@ Hardware access: cf-desktop (RTX 4090, i9-12900K, 64 GB RAM) requires authorized
 ## Evidence: 2026-12-22 — physical Windows baseline
 
 - Code commit `fb0eb8af257e427b67106a4a5108737c459f9a55`: [CI workflow completed successfully](https://github.com/exclude-barrier/OrsikTop/actions/runs/51002861402); three new exporter regression tests included. [Release plan](https://github.com/exclude-barrier/OrsikTop/actions/runs/51002861364) successful. No release produced by this PR.
-- Physical host: Windows 11 build 26300, Intel Core i9-12900K, 16 physical / 24 logical CPUs, 64 GB RAM, NVIDIA GeForce RTX 4090, driver 621.47. No recognized local inference server running; model/long-context checks pending.
+- Physical host: Windows 11 build 26300, Intel Core i9-12900K, 16 physical / 24 logical CPUs, 64 GB RAM, NVIDIA GeForce RTX 4090, driver 621.47. No recognized local inference server running; operator confirmed Strata and Qwen4 35B-A3B available, but Windows paths and launch settings are not yet established. 128 Ki/256 Ki checks pending.
 - Official Windows v0.9.0 ZIP SHA256 verified against the GitHub release digest before extraction into an isolated test workspace. `orsiktop --version` returned 0.9.0; `orsiktop diag` exited 0.
 - Independent `nvidia-smi`: VRAM 1073 / 24564 MiB, utilization 2%, temperature ~43 °C, power ~55.11 W. OrsikTop NVML: VRAM 1073 / 24564 MiB, utilization 2%, temperature 43 °C, power 55.4 W; clocks, fan, PCIe and encoder/decoder capability reported. CPU frequency 4390 MHz; CPU temperature/power unavailable, not fabricated. CPU hybrid classification reported no / unknown core classes; note for targeted review, not a confirmed regression.
 - This confirms physical Windows NVIDIA NVML diagnostic sampling (not load test, process mapping, interactive terminal rendering, or remote GPU streaming). The larger hardware checklist remains open.
-- Isolated checkout of PR head on physical host; targeted Rust exporter tests launched using installed Rust 1.98.1 with separate Cargo home/target and two build jobs. Result pending, not claimed as passed.
+- Isolated checkout of PR head on physical host; targeted Rust exporter tests launched using installed Rust 1.98.1 with separate Cargo home/target and two build jobs. Targeted suite **24 passed, 0 failed** in 158.2 s including compilation; full Windows hardware-free suite **747 passed, 0 failed, 11 ignored** in 4.82 s test execution (Rust 1.98.1, commit `fb0eb8a`). These are actual runs on the physical host, not evidence of live inference.
