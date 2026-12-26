@@ -228,7 +228,36 @@ fn sibling_updater(exe: &Path) -> Option<PathBuf> {
 
 fn run_updater() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(windows) {
-        return Err("To update a portable installation, close OrsikTop and replace orsiktop.exe with the executable from the new release ZIP.".into());
+        let exe = env::current_exe()?;
+        let script = exe.with_file_name("orsiktop-update.ps1");
+        if !script.is_file() {
+            return Err(
+                "Keep orsiktop-update.ps1 next to orsiktop.exe from the Windows release ZIP."
+                    .into(),
+            );
+        }
+        let powershell =
+            PathBuf::from(env::var_os("SystemRoot").ok_or("Windows SystemRoot is unavailable")?)
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut command = Command::new(powershell);
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(script)
+            .arg("-Executable")
+            .arg(exe)
+            .args(["-CurrentVersion", env!("CARGO_PKG_VERSION")]);
+        return match run_updater_command(command) {
+            Ok(()) => Ok(()),
+            Err(UpdaterError::NotFound) => Err("Windows PowerShell was not found.".into()),
+            Err(UpdaterError::TimedOut) => Err("Windows OrsikTop updater timed out.".into()),
+            Err(UpdaterError::Failed(message)) => Err(message.into()),
+        };
     }
     // Never fall back to PATH: a same-named binary earlier on PATH would be
     // executed with the user's privileges.

@@ -114,6 +114,23 @@ For a persistent setup, use your shell's PATH instructions above with `~/.cargo/
 
 ## Updating
 
+### Portable Windows installation
+
+Extract the Windows ZIP into a user-writable directory and keep
+`orsiktop-update.ps1` alongside `orsiktop.exe`. Run from PowerShell:
+
+```powershell
+.\orsiktop.exe update
+```
+
+With the extracted directory on your PATH, use `orsiktop update`. The update
+checks the latest stable GitHub release and its SHA-256, then replaces the
+executable and keeps the previous copy as `orsiktop.exe.previous`. The next
+launch uses the new executable. If you have an older ZIP without the updater,
+extract the current release ZIP first.
+
+### Standalone Linux and WSL installation
+
 For standalone installations:
 
 ```bash
