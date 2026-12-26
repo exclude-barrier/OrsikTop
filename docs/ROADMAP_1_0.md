@@ -44,6 +44,25 @@ The upstream Mistral5 Nano engine can emit prompt progress and prefix reuse. The
 A request's token count, configured context limit, slot occupancy and shared KV capacity have different scopes. Preserve those scopes in the UI and fixtures. Keep unavailable readings explicit. Completed-request timing and usage can validate the dashboard against an external record. Live histories require time-aligned samples with known provenance.
 
 
+### Evidence — passive Qwen4 observation on cf-desktop
+
+On 2026-12-26, the Windows and Ubuntu loopbacks both reached port 8080.
+Strata reported engine 0.1.79 and model `qwen4-35b-a3b-ud-q4_k_m`.
+During existing generation, legacy `/slots` reported a busy slot with
+`n_prompt_tokens=79` and `n_ctx=262144`. The same count persisted in an
+idle sample. The slot did not report `n_prompt_tokens_processed` or
+`held_tokens`. Legacy `/metrics` reported a request prefill mean of
+650.9 tok/s and reached 614.6 tok/s on a subsequent request. No reading
+phase was observed during this capture.
+
+`GET /v1/telemetry` returned schema 1 with a context of 262144. Its
+`rates.prefill_tok_s` matched the reported request mean. A later active
+sample reported one effective slot, but its `work.slots` array was empty.
+Keep the legacy context observation available for this build when the
+versioned response has a partial slot inventory. This observation covers
+Qwen4 on 8080. Live Prefill during reading and the Mistral endpoint are still
+open. The capture submitted no inference request.
+
 ## 0.9.3 — Hardware and remote sources
 
 - [ ] Physical Windows NVIDIA validation on cf-desktop (if Windows is active) with NVML, processes, clocks and CLI diagnostics (repeated native build/driver cross-check; WDDM per-process VRAM and local process mapping unavailable).
