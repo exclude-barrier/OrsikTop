@@ -1022,13 +1022,13 @@ fn slot_overview_entries_show_per_slot_capacity_when_capacities_differ() {
     let mut slots = vec![
         LlmSlotInfo {
             id: 0,
-            busy: true,
+            busy: Some(true),
             context_used: Some(58745),
             context_size: Some(115200),
         },
         LlmSlotInfo {
             id: 3,
-            busy: false,
+            busy: Some(false),
             context_used: Some(34200),
             context_size: Some(70144),
         },
@@ -1048,13 +1048,13 @@ fn slot_overview_entries_never_print_a_fake_zero_for_missing_usage() {
     let slots = vec![
         LlmSlotInfo {
             id: 0,
-            busy: false,
+            busy: Some(false),
             context_used: None,
             context_size: Some(115200),
         },
         LlmSlotInfo {
             id: 7,
-            busy: false,
+            busy: Some(false),
             context_used: Some(999),
             context_size: Some(115200),
         },
@@ -1069,7 +1069,7 @@ fn slot_overview_line_truncates_many_slots_with_visible_remainder() {
     let slots = (0..5)
         .map(|id| LlmSlotInfo {
             id,
-            busy: id % 2 == 0,
+            busy: Some(id % 2 == 0),
             context_used: Some(10000 + id * 1000),
             context_size: Some(115200),
         })
@@ -1100,7 +1100,7 @@ fn slot_overview_line_fits_exactly_at_the_width_boundary() {
     let slots = (0..5)
         .map(|id| LlmSlotInfo {
             id,
-            busy: false,
+            busy: Some(false),
             context_used: Some(10000 + id * 1000),
             context_size: Some(115200),
         })
@@ -1278,13 +1278,13 @@ fn overview_slots() -> Vec<LlmSlotInfo> {
     vec![
         LlmSlotInfo {
             id: 0,
-            busy: true,
+            busy: Some(true),
             context_used: Some(58745),
             context_size: Some(115200),
         },
         LlmSlotInfo {
             id: 1,
-            busy: false,
+            busy: Some(false),
             context_used: Some(34200),
             context_size: Some(115200),
         },
@@ -1300,7 +1300,10 @@ fn overview_llm(overview: Vec<LlmSlotInfo>, selected: Option<u64>) -> LlmStats {
         metrics_available: true,
         slots_available: true,
         slot_count: overview.len() as u64,
-        busy_slots: overview.iter().filter(|slot| slot.busy).count() as u64,
+        busy_slots: overview
+            .iter()
+            .filter(|slot| slot.busy == Some(true))
+            .count() as u64,
         context_slot_id: selected,
         slot_overview: overview,
         ..Default::default()

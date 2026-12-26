@@ -103,6 +103,8 @@ the checks. Track incomplete profiles until the required measurements work.
 
 **Verification and rollout**
 
+- [ ] Expose the full validated slot inventory in a scrollable dashboard view. Add engine, rank and pool rows for batching backends with their own scope labels. The field inventory and sources are in [Telemetry verification](TELEMETRY_VERIFICATION.md#dashboard-field-inventory-for-v092). Single-server diagnostics lists all reported, identified slots.
+
 - [ ] First change: add sanitized Qwen4 schema-v1 and legacy fixtures for the observed empty versioned slot inventory, legacy busy/idle slot and request prefill mean. Assert that an empty inventory preserves the legacy CTX pair and produces no live Prefill point from the mean. Implement the smallest adapter change that passes these fixtures.
 - [ ] Add fixture sequences for each backend covering idle, prefill, decode, completion, reconnect, restart, slot reuse, missing fields, stale samples, duplicate series and multiple active requests. Include a warm prefix case and mismatched engine/rank/pool capacities. Assert exact source labels, dashboard tracks and graph gaps, in addition to numeric values.
 - [ ] Confirm each backend on a named build with existing traffic and read-only capture. Record endpoint, phase, scope and sample time, with prompt text, request IDs and credentials removed from the evidence. Use short timeouts, bounded response sizes and existing endpoint credentials. Treat HTTP 404 as an absent optional route and show auth or schema failures explicitly. Release each adapter after both fixture and live checks, and keep unavailable capabilities recorded per backend.

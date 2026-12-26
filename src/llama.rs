@@ -314,7 +314,7 @@ fn classify_backend(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LlmSlotInfo {
     pub id: u64,
-    pub busy: bool,
+    pub busy: Option<bool>,
     pub context_used: Option<u64>,
     pub context_size: Option<u64>,
 }

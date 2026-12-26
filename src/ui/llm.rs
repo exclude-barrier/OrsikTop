@@ -998,10 +998,20 @@ pub(super) fn slot_overview_entries(
                 }
                 None => text.push_str(" —"),
             }
+            if slot.busy.is_none() {
+                text.push('?');
+            }
             if selected == Some(slot.id) {
                 text.push('*');
             }
-            (text, if slot.busy { WHITE } else { MUTED })
+            (
+                text,
+                if slot.busy == Some(true) {
+                    WHITE
+                } else {
+                    MUTED
+                },
+            )
         })
         .collect()
 }

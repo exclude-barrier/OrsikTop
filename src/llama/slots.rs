@@ -1,4 +1,6 @@
 //! Extracted from the former monolithic `llama.rs`. Behavior-preserving split.
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use super::speculative::speculative_config;
@@ -24,6 +26,16 @@ pub(super) fn apply_slots_json(
     let slots = value
         .as_array()
         .ok_or_else(|| "/slots response is not an array".to_string())?;
+
+    let mut ids = BTreeSet::new();
+    for id in slots
+        .iter()
+        .filter_map(|slot| slot.get("id").and_then(Value::as_u64))
+    {
+        if !ids.insert(id) {
+            return Err("/slots returned duplicate slot IDs".to_string());
+        }
+    }
 
     stats.slots_available = true;
     stats.slots_error.clear();
@@ -147,7 +159,7 @@ pub(super) fn apply_slots_json(
         if let Some(id) = slot_id {
             overview.push(LlmSlotInfo {
                 id,
-                busy: is_processing,
+                busy: processing,
                 context_used: used_opt,
                 context_size: (n_ctx > 0).then_some(n_ctx),
             });
