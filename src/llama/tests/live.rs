@@ -1,6 +1,6 @@
 //! Explicit opt-in checks against a real, local inference server.
 use super::super::*;
-use crate::domain::ServerBackend;
+use crate::domain::{ActivityPhase, ServerBackend};
 use serde_json::json;
 
 fn vllm_model_context(metadata: &Value, model: &str) -> Option<u64> {
@@ -274,12 +274,33 @@ fn live_monitor_read_only_soak() {
     let mut latencies = Vec::new();
     let mut good = 0;
     let mut invalid_rates = 0;
+    let mut active = 0;
+    let mut reading = 0;
+    let mut active_prefill_rate = 0;
+    let mut active_prefill_mean = 0;
+    let mut active_context = 0;
     while start.elapsed() < duration {
         let began = Instant::now();
         let sample = monitor.sample();
         latencies.push(began.elapsed());
         if sample.connected && sample.metrics_available && sample.backend == backend {
             good += 1;
+            let phase = classify_phase(&sample);
+            if matches!(
+                phase,
+                ActivityPhase::Prefill | ActivityPhase::Generating | ActivityPhase::Processing
+            ) && !sample.reconnecting
+            {
+                active += 1;
+                reading += usize::from(phase == ActivityPhase::Prefill);
+                active_prefill_rate += usize::from(sample.prompt_tps.is_some());
+                active_prefill_mean += usize::from(sample.request_prefill_mean_tps.is_some());
+                active_context += usize::from(
+                    !sample.context_is_kv_pool
+                        && sample.context_size > 0
+                        && sample.context_used.is_some(),
+                );
+            }
         }
         for (rate, source) in [
             (sample.prompt_tps, sample.prompt_rate_source),
@@ -302,7 +323,7 @@ fn live_monitor_read_only_soak() {
     let p95 = latencies[(count * 95).div_ceil(100) - 1];
     let max = latencies[count - 1];
     println!(
-        "backend={backend:?} seconds={:.2} samples={count} good={good} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
+        "backend={backend:?} seconds={:.2} samples={count} good={good} active={active} reading={reading} active_prefill_rate={active_prefill_rate} active_prefill_mean={active_prefill_mean} active_context={active_context} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
         start.elapsed().as_secs_f64(),
         p95.as_secs_f64() * 1000.0,
         max.as_secs_f64() * 1000.0

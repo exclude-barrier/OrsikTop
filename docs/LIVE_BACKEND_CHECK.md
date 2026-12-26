@@ -65,6 +65,18 @@ A missing decode or prefill observation fails the test (repeat with a longer
 answer/uncached prompt or record the unavailable capability). The reported
 context flag is observational, not a requirement for backends without it.
 The test logs numbers and backend/version only, not prompt or completion text.
+
+To observe an existing workload for 60 seconds, set `ORSIKTOP_LIVE_SERVER` to
+the loopback endpoint in the dashboard's environment and run:
+
+```sh
+cargo test --locked live_monitor_read_only_soak -- --ignored --nocapture
+```
+
+This monitor check submits no completion. It reports samples with active work
+and samples in prefill, then counts live prefill, request prefill mean and
+reported slot occupancy separately. With zero active samples, those counts
+describe the capture only and leave active-request support undetermined.
 It exits with failure if the server doesn't return token usage or the prompt
 doesn't fill at least 95% of the configured window. The completion timeout
 is 30 minutes. Use localhost; no external inference endpoint is contacted.
