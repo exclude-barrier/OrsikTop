@@ -13,7 +13,7 @@ Extract `orsiktop-x86_64-pc-windows-msvc.zip` into a user-writable folder and ru
 .\orsiktop.exe --server http://127.0.0.1:8080
 ```
 
-Use the address of your inference server and enable `/metrics` in llama.cpp. Settings are saved to `%LOCALAPPDATA%\orsiktop\config`. Close the program and replace `orsiktop.exe` to update it. To uninstall, delete the executable. Run `.\orsiktop.exe uninstall --purge` before deleting it if you also want to remove the saved settings.
+Use the address of your inference server and enable `/metrics` in llama.cpp. Settings are saved to `%LOCALAPPDATA%\orsiktop\config`. Use `.\orsiktop.exe update` to update a portable installation that includes the sibling updater. To uninstall, delete the portable files. Run `.\orsiktop.exe uninstall --purge` before deleting it if you also want to remove the saved settings.
 
 To verify the ZIP, compare the output of `Get-FileHash -Algorithm SHA256 .\orsiktop-x86_64-pc-windows-msvc.zip` with the first field in the matching `.zip.sha256` file. `gh attestation verify orsiktop-x86_64-pc-windows-msvc.zip --repo exclude-barrier/OrsikTop` verifies the provenance of the published ZIP.
 
