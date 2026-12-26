@@ -648,7 +648,7 @@ fn llm_panel_shows_slots_but_marks_metrics_unavailable() {
 }
 
 #[test]
-fn unknown_context_occupancy_renders_the_ctx_meter_unavailable() {
+fn known_capacity_with_unknown_occupancy_renders_a_dotted_ctx_track() {
     let llm = LlmStats {
         connected: true,
         metrics_available: true,
@@ -664,7 +664,18 @@ fn unknown_context_occupancy_renders_the_ctx_meter_unavailable() {
         !text.contains("0.0%"),
         "unknown occupancy must not render 0.0%:\n{text}"
     );
-    assert!(text.contains("— / 115,200 tok"), "got:\n{text}");
+    let ctx_row = text
+        .lines()
+        .find(|line| line.contains("— / 115,200 tok"))
+        .unwrap();
+    assert!(
+        ctx_row.contains("····"),
+        "missing capacity-only track:\n{text}"
+    );
+    assert!(
+        !ctx_row.contains('━'),
+        "unknown occupancy uses a dotted track:\n{text}"
+    );
 }
 
 #[test]
@@ -681,7 +692,11 @@ fn known_zero_context_occupancy_still_renders_zero_percent() {
     };
     let text = render_llm_panel(&llm, 90, 12);
     assert!(text.contains("0.0%"), "a real zero is 0.0%:\n{text}");
-    assert!(text.contains("0 / 4,096 tok"), "got:\n{text}");
+    let ctx_row = text
+        .lines()
+        .find(|line| line.contains("0 / 4,096 tok"))
+        .unwrap();
+    assert!(ctx_row.contains("━━━━"), "missing measured track:\n{text}");
 }
 
 #[test]

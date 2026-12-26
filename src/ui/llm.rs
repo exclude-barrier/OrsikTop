@@ -165,7 +165,7 @@ pub(super) fn draw_llm(
             context_suffix,
         )
     } else {
-        unavailable_meter_line(context_label, context_bar, context_suffix)
+        unavailable_context_meter(context_label, context_bar, llm.context_size, context_suffix)
     };
     let slots = if llm.slots_available && llm.unknown_slots > 0 {
         format!("—/{}", llm.slot_count)
@@ -643,6 +643,26 @@ const CTX_VALUE_CELLS: usize = 9;
 /// visible, but never below this, and never so far that a number is cut.
 const CTX_BAR_FLOOR: usize = 4;
 
+/// Show a dotted track when only the capacity is known. A measured zero
+/// keeps the solid empty track and its percentage.
+fn unavailable_context_meter(
+    label: &'static str,
+    width: usize,
+    capacity: u64,
+    suffix: Vec<Span<'static>>,
+) -> Line<'static> {
+    if capacity == 0 {
+        return unavailable_meter_line(label, width, suffix);
+    }
+    let mut spans = vec![
+        Span::styled(format!(" {label:<5}"), Style::default().fg(MUTED)),
+        Span::styled("·".repeat(width), Style::default().fg(DIM_TEXT)),
+        Span::styled(format!(" {:<8}", "—"), Style::default().fg(MUTED)),
+    ];
+    spans.extend(suffix);
+    Line::from(spans)
+}
+
 /// Choose the CTX bar width and the trailing suffix so the whole row fits
 /// `inner_width` cells. The pair of numbers is never truncated: the bar
 /// shrinks down to [`CTX_BAR_FLOOR`] first, then the slot tag is dropped,
@@ -756,7 +776,7 @@ pub(super) fn draw_llm_metrics_unavailable(
             context_suffix,
         )
     } else {
-        unavailable_meter_line("CTX", context_bar, context_suffix)
+        unavailable_context_meter("CTX", context_bar, llm.context_size, context_suffix)
     };
     let slots = if llm.slots_available && llm.unknown_slots > 0 {
         format!("—/{}", llm.slot_count)
