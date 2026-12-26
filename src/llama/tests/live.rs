@@ -101,6 +101,35 @@ fn live_long_context_backend() {
             "Strata configured context does not match the requested test window"
         );
         "metrics.engine.version"
+    } else if matches!(expected, ServerBackend::Vllm | ServerBackend::Sglang) {
+        let (route, source) = if expected == ServerBackend::Vllm {
+            ("version", "version.version")
+        } else {
+            ("server_info", "server_info.version")
+        };
+        let request = client
+            .get(endpoint_url(&endpoint, route))
+            .timeout(Duration::from_secs(5));
+        let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
+            Ok(key) => request.bearer_auth(key),
+            Err(_) => request,
+        };
+        let response = request.send().expect("backend version request failed");
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            "operator"
+        } else {
+            let metadata = response
+                .error_for_status()
+                .expect("backend version endpoint failed")
+                .json::<Value>()
+                .expect("backend version metadata are not JSON");
+            assert_eq!(
+                metadata["version"].as_str(),
+                Some(version.as_str()),
+                "backend version does not match the requested test version"
+            );
+            source
+        }
     } else {
         "operator"
     };
