@@ -4,6 +4,22 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-26
+
+### Fixed
+
+- Reject conflicting GPU identities and device indices in remote NVIDIA exporter data.
+- Report unresolved Windows hybrid CPU topology as unknown.
+
+### Changed
+
+- Include version-specific Windows ZIP and checksum links in GitHub release notes.
+- Extend remote exporter recovery and stale-data tests, and support Strata chat requests in the opt-in live test.
+
+### Verification
+
+- Automated tests cover HTTP exporter recovery and expiry of stale data. Live reconnect and stale-data behavior with a physical NVIDIA source remain unverified.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

@@ -9,6 +9,8 @@ Updated: 2026-12-22. Baseline: v0.9.0, `1e7100b`; Linux CI 757 passed, 11 ignore
 - [x] Check Windows download links in release documentation and release gate (source/CI verified; tagged publication and attestation remain RC gates).
 - [x] Complete Linux/Windows/MSRV CI, audit and package checks for the initial GPU-identity fix (repeat for subsequent changes).
 
+The v0.9.1 release branch prepares the version and changelog. Live SSH or exporter reconnect and stale-data validation against a physical NVIDIA GPU remains the open hardware check. The tagged release workflow verifies the Windows ZIP and its checksum before publication.
+
 ## 0.9.2 — Real inference verification
 
 - [ ] Harden the opt-in live test's evidence (operator-supplied version is not independently verified; record actual build identity where observable).
