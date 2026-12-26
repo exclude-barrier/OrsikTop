@@ -471,6 +471,23 @@ fn connected_probe_report(stats: &LlmStats) -> String {
         format!("  context    : {context} (watermark {watermark})"),
         format!("  slots      : {slots}"),
     ];
+    for slot in &stats.slot_overview {
+        let state = match slot.busy {
+            Some(true) => "busy",
+            Some(false) => "idle",
+            None => "unknown",
+        };
+        let used = slot
+            .context_used
+            .map_or_else(|| "—".into(), |used| used.to_string());
+        let capacity = slot
+            .context_size
+            .map_or_else(|| "—".into(), |size| size.to_string());
+        lines.push(format!(
+            "  slot {}     : {state}, context {used}/{capacity}",
+            slot.id
+        ));
+    }
     if (stats.metrics_available || stats.slots_available)
         && (stats.prompt_tps.is_some() || stats.generation_tps.is_some())
     {
@@ -488,6 +505,9 @@ fn connected_probe_report(stats: &LlmStats) -> String {
     }
     if let Some(mean) = stats.request_prefill_mean_tps {
         lines.push(format!("  pp req avg : {mean:.1} tps (not live)"));
+    }
+    if let Some(mean) = stats.last_prefill_mean_tps {
+        lines.push(format!("  pp last avg: {mean:.1} tps (Basalt engine)"));
     }
     lines.join("\n")
 }

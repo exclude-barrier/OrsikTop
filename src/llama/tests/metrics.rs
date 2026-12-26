@@ -641,13 +641,13 @@ fn slot_overview_reports_each_slot_with_own_id_state_and_usage() {
         vec![
             LlmSlotInfo {
                 id: 0,
-                busy: true,
+                busy: Some(true),
                 context_used: Some(58745),
                 context_size: Some(115200),
             },
             LlmSlotInfo {
                 id: 1,
-                busy: false,
+                busy: Some(false),
                 context_used: Some(34200),
                 context_size: Some(115200),
             }
@@ -667,7 +667,10 @@ fn slot_overview_marks_busy_state_of_all_slots() {
         { "id": 1, "n_ctx": 150000, "is_processing": true, "n_prompt_tokens": 4000 }
     ]);
     apply_slots_json(&mut stats, &slots).unwrap();
-    assert!(stats.slot_overview.iter().all(|slot| slot.busy));
+    assert!(stats
+        .slot_overview
+        .iter()
+        .all(|slot| slot.busy == Some(true)));
 
     let mut stats = LlmStats::default();
     let slots = json!([
@@ -675,7 +678,29 @@ fn slot_overview_marks_busy_state_of_all_slots() {
         { "id": 1, "n_ctx": 150000, "is_processing": false, "n_prompt_tokens": 4000 }
     ]);
     apply_slots_json(&mut stats, &slots).unwrap();
-    assert!(stats.slot_overview.iter().all(|slot| !slot.busy));
+    assert!(stats
+        .slot_overview
+        .iter()
+        .all(|slot| slot.busy == Some(false)));
+}
+
+#[test]
+fn slot_inventory_preserves_unknown_state_and_rejects_duplicate_ids() {
+    let mut stats = LlmStats::default();
+    let partial = json!([{ "id": 7, "n_ctx": 4096 }]);
+    apply_slots_json(&mut stats, &partial).unwrap();
+    assert_eq!(stats.unknown_slots, 1);
+    assert_eq!(stats.slot_overview[0].busy, None);
+
+    let mut stats = LlmStats::default();
+    let duplicate = json!([
+        { "id": 7, "is_processing": true, "n_ctx": 4096, "n_prompt_tokens": 19 },
+        { "id": 7, "is_processing": false, "n_ctx": 4096, "n_prompt_tokens": 80 }
+    ]);
+    assert!(apply_slots_json(&mut stats, &duplicate).is_err());
+    assert!(!stats.slots_available);
+    assert!(stats.slot_overview.is_empty());
+    assert_eq!(stats.context_used, None);
 }
 
 #[test]
@@ -1738,4 +1763,53 @@ fn strata_reported_phase_overrides_conflicting_slot_or_rate_evidence() {
     assert_eq!(classify_phase(&stats), ActivityPhase::Idle);
     stats.deferred_requests = Some(2.0);
     assert_eq!(classify_phase(&stats), ActivityPhase::Queued);
+}
+
+#[test]
+fn basalt_wire_shape_and_slot_context_match_live_mistral_observations() {
+    use crate::domain::ServerBackend;
+
+    let metrics = json!({
+        "engine": {"model":"mistral-5-nano","version":"0.10.0","context":262144},
+        "live": {
+            "state":"generating","tok_s":155.6,"prefill_tok_s_mean":525.5,
+            "slots":{"total":1,"active":1,"queue_depth":0},
+            "kv":{"used_tokens":166576,"capacity_tokens":null}
+        },
+        "conversation": {},
+        "totals": {}
+    });
+    let parsed = parse_metrics_body(&metrics.to_string());
+    let backend = classify_backend(parsed.format, &parsed.samples);
+    assert_eq!(backend, ServerBackend::Basalt);
+    let live = parsed.strata_live.unwrap();
+    assert_eq!(live.decode_tps, Some(155.6));
+    assert_eq!(live.request_prefill_mean_tps, Some(525.5));
+
+    for (state, processing, used, expected) in [
+        ("decoding", true, 166576, Some(166576)),
+        ("idle", false, 166822, Some(166822)),
+        ("prefill", true, 166874, None),
+        ("decoding", true, 262145, None),
+    ] {
+        let slots = json!([{
+            "id":0, "state":state, "is_processing":processing,
+            "n_ctx":262144, "ctx_used":used, "prefill_done":null
+        }]);
+        let mut stats = LlmStats {
+            backend,
+            ..Default::default()
+        };
+        apply_slots_json(&mut stats, &slots).unwrap();
+        assert_eq!(stats.context_size, 262144);
+        assert_eq!(stats.context_used, expected, "{state}");
+        assert_eq!(stats.slot_overview[0].context_used, expected, "{state}");
+
+        let mut strata = LlmStats {
+            backend: ServerBackend::Strata,
+            ..Default::default()
+        };
+        apply_slots_json(&mut strata, &slots).unwrap();
+        assert_eq!(strata.context_used, None);
+    }
 }

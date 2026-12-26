@@ -14,6 +14,7 @@ $archive = Join-Path $destination.FullName 'orsiktop-x86_64-pc-windows-msvc.zip'
 
 Compress-Archive -LiteralPath @(
     $executable.FullName
+    (Join-Path $PSScriptRoot 'orsiktop-update.ps1')
     (Join-Path $repository 'LICENSE')
     (Join-Path $repository 'NOTICE')
 ) -DestinationPath $archive -Force

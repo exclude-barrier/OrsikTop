@@ -108,6 +108,10 @@ jobs:
       - name: Cargo test
         run: cargo test --all-targets --locked
 
+      - name: Windows updater regressions
+        shell: pwsh
+        run: ./scripts/tests/windows_updater.ps1
+
       - name: Build, smoke test and package
         shell: pwsh
         run: |

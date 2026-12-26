@@ -63,6 +63,7 @@ pub enum RateSource {
     SlotDelta,
     MetricsDelta,
     StrataWindow,
+    BasaltReported,
     SglangEffective,
     SglangRealtime,
     SglangGauge,
@@ -76,6 +77,7 @@ impl RateSource {
             Self::SlotDelta => "/slots delta",
             Self::MetricsDelta => "/metrics delta",
             Self::StrataWindow => "Strata live.tok_s",
+            Self::BasaltReported => "Basalt live.tok_s",
             Self::SglangEffective => "SGLang effective input delta",
             Self::SglangRealtime => "SGLang realtime compute delta",
             Self::SglangGauge => "SGLang gen_throughput",
@@ -88,7 +90,7 @@ impl RateSource {
         match self {
             Self::SlotDelta => "SLOT",
             Self::StrataWindow => "WIN",
-            Self::SglangGauge => "GAUGE",
+            Self::SglangGauge | Self::BasaltReported => "GAUGE",
             _ => "DELTA",
         }
     }
@@ -192,6 +194,8 @@ pub struct LlmStats {
     pub prompt_rate_source: Option<RateSource>,
     /// Backend-reported mean speed for the active request, never a live rate.
     pub request_prefill_mean_tps: Option<f64>,
+    /// Basalt engine's latest reported prefill mean, without a request ID.
+    pub last_prefill_mean_tps: Option<f64>,
     pub generation_tps: Option<f64>,
     pub generation_rate_source: Option<RateSource>,
     pub prompt_avg_tps: Option<f64>,
@@ -295,6 +299,7 @@ fn classify_backend(
     use crate::domain::ServerBackend;
     match format {
         Some(MetricsFormat::Strata) => ServerBackend::Strata,
+        Some(MetricsFormat::Basalt) => ServerBackend::Basalt,
         Some(MetricsFormat::Sglang) => ServerBackend::Sglang,
         Some(MetricsFormat::Vllm) => ServerBackend::Vllm,
         Some(MetricsFormat::Prometheus)
@@ -314,7 +319,7 @@ fn classify_backend(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LlmSlotInfo {
     pub id: u64,
-    pub busy: bool,
+    pub busy: Option<bool>,
     pub context_used: Option<u64>,
     pub context_size: Option<u64>,
 }
@@ -439,6 +444,8 @@ enum MetricsFormat {
     Prometheus,
     /// Strata JSON telemetry object.
     Strata,
+    /// Basalt JSON telemetry object.
+    Basalt,
     /// SGLang Prometheus exposition, normalised into the canonical names.
     Sglang,
     /// vLLM V1 Prometheus exposition.

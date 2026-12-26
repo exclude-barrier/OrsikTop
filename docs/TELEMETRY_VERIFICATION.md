@@ -27,6 +27,32 @@ Belegt durch zwei Läufe am gleichen Quellstand:
   `6eb28d2d687c574bc6e0528f5ad86c8584551a425597379c9e551442a5c6fbba`,
   Artifacts `<artifact-root>/runs/2b423a7cef93491b849c17d09144af0d`.
 
+## Dashboard field inventory for v0.9.2
+
+| Area | Displayable fields | Sources and validation |
+| --- | --- | --- |
+| Server and link | Model, backend, endpoint, connection, activity, sample interval, uptime, active/queued requests, per-server VRAM | Identify the backend from its wire data. Validate phase from reported activity and drop stale samples on endpoint or instance changes. VRAM is scoped to the mapped local GPU or verified remote host. |
+| Context and slots | Selected CTX, context used/capacity, watermark in diagnostics, slot IDs and busy counts, shared KV pool | Match usage and capacity from a compatible slot or pool. Duplicate slot IDs invalidate the snapshot. An unidentified row contributes no selectable slot. Unknown activity remains unknown. Diagnostics lists every identified slot. The dashboard's compact summary is width-limited. |
+| Prefill and Decode | Live rates and source labels, request prefill mean, lifetime rates, recent history | Feed histories from validated time intervals or backend rate windows. Keep request means and lifetime averages distinct. Reject resets, ambiguous task IDs and incompatible engine/rank samples. |
+| Request and cache | Active prompt/generated counts, completed-request means, cumulative tokens/time, cached prompt counts, speculative mode and draft/acceptance counters | Require measured fields at the same scope. Use prompt progress independently of CTX and validate compatible cache/speculation counters before deriving ratios. |
+| GPU | Identity, utilization, VRAM, memory activity, temperature, power/limit, clocks, encoding/decoding, fan, PCIe traffic/link and throttle state | Read hardware sources through the local provider or configured remote source. Match devices by identity and keep capability, cadence and availability per field. See [hardware support](HARDWARE_SUPPORT.md). |
+| System and processes | CPU topology, total/per-core load and frequency, CPU temperature/power, I/O wait, load averages, RAM and swap, process identity/CPU/RAM/threads and GPU attribution | Local OS and driver telemetry supplies these fields independently of the inference backend. Process-level GPU readings require driver/OS evidence and a matching process identity. See [hardware test matrix](HARDWARE_TEST_MATRIX.md). |
+
+| Backend | Rows available for an all-slots view | Reliability and open evidence |
+| --- | --- | --- |
+| llama.cpp | Real slot rows from `GET /slots` | Use reported IDs and per-slot capacities. Pair rate samples only with stable task IDs and validated counters. [Server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#toolsserver) |
+| Strata | Legacy `/slots` rows or versioned `work.slots` when complete | Match the versioned slot inventory to its declared effective count. Qwen4 0.1.79 reported one usable legacy slot and an empty versioned inventory during active generation. Keep the legacy source in that case. Its reported Prefill mean and Decode window are separate metrics. [Versioned contract](https://github.com/Niko1221/Strata/blob/v0.2.44/docs/TERMINAL_TELEMETRY_FIELDS.md) |
+| vLLM | Engine and shared pool rows from Prometheus; waiting/running totals | A per-request inventory requires an additional verified server or scheduler source. Engine rows may represent simultaneous requests. Match engine usage and capacity before summing. [Production metrics](https://docs.vllm.ai/en/stable/usage/metrics/) |
+| SGLang | Scheduler, rank and shared pool rows from Prometheus when enabled | Rank and pool are separate scopes. Check label grouping and validate full and sliding-window pool pairs. A real request inventory requires additional telemetry. [Pinned collector](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py) |
+| Basalt 0.10.0 | Explicit `/slots` entries identified by their reported IDs | Confirmed on cf-desktop with Mistral 5 Nano. Logical context is available while decoding or idle. The reported Decode rate and the engine Prefill mean have separate provenance. Live Prefill and occupied context during prefill remain open. [Pinned slot implementation](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py#L134-L187) |
+
+Keep the full validated inventory accessible in a scrollable dashboard view.
+Show busy, idle and unknown separately, indicate truncation in the compact
+view, and keep the distinction between slot, engine, rank and pool in row
+labels. Preserve measured zero and report missing input explicitly. Keep
+endpoint credentials, raw responses, prompt text and completion text out of
+diagnostics and stored fixtures.
+
 ## Zweck und Methode
 
 Dieses Dokument verifiziert, wie jede in der LLM-Panel-Telemetrie angezeigte

@@ -15,7 +15,16 @@ pub(super) fn parse_metrics_body(text: &str) -> ParsedMetrics {
         match serde_json::from_str::<Value>(trimmed) {
             Ok(value) if crate::strata::is_strata_metrics(&value) => ParsedMetrics {
                 samples: crate::strata::extract_samples(&value),
-                format: Some(MetricsFormat::Strata),
+                format: Some(
+                    if value["conversation"].is_object()
+                        && value["live"]["slots"]["queue_depth"].is_number()
+                        && value["live"]["kv"].is_object()
+                    {
+                        MetricsFormat::Basalt
+                    } else {
+                        MetricsFormat::Strata
+                    },
+                ),
                 strata_since: crate::strata::totals_since(&value),
                 strata_live: Some(crate::strata::live_rates(&value)),
                 strata_capacity: crate::strata::engine_capacity(&value),

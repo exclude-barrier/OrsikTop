@@ -1,4 +1,6 @@
 //! Extracted from the former monolithic `llama.rs`. Behavior-preserving split.
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use super::speculative::speculative_config;
@@ -24,6 +26,16 @@ pub(super) fn apply_slots_json(
     let slots = value
         .as_array()
         .ok_or_else(|| "/slots response is not an array".to_string())?;
+
+    let mut ids = BTreeSet::new();
+    for id in slots
+        .iter()
+        .filter_map(|slot| slot.get("id").and_then(Value::as_u64))
+    {
+        if !ids.insert(id) {
+            return Err("/slots returned duplicate slot IDs".to_string());
+        }
+    }
 
     stats.slots_available = true;
     stats.slots_error.clear();
@@ -77,7 +89,19 @@ pub(super) fn apply_slots_json(
             stats.spec_n_max = Some(stats.spec_n_max.map_or(n_max, |current| current.max(n_max)));
         }
 
-        let prompt_tokens = slot.get("n_prompt_tokens").and_then(Value::as_u64);
+        let prompt_tokens = if stats.backend == crate::domain::ServerBackend::Basalt {
+            // Basalt supplies the logical context during decode and the retained
+            // context at idle. During prefill it can report the full planned
+            // prompt while only a prefix is processed.
+            match (processing, slot.get("state").and_then(Value::as_str)) {
+                (Some(true), Some("decoding")) | (Some(false), Some("idle")) => {
+                    slot.get("ctx_used").and_then(Value::as_u64)
+                }
+                _ => None,
+            }
+        } else {
+            slot.get("n_prompt_tokens").and_then(Value::as_u64)
+        };
         // Request prompt progress comes only from the explicit
         // `n_prompt_tokens_processed` counter. `n_prompt_tokens` is the slot's
         // context occupancy (CTX) — newer Strata reports only that field and
@@ -147,7 +171,7 @@ pub(super) fn apply_slots_json(
         if let Some(id) = slot_id {
             overview.push(LlmSlotInfo {
                 id,
-                busy: is_processing,
+                busy: processing,
                 context_used: used_opt,
                 context_size: (n_ctx > 0).then_some(n_ctx),
             });

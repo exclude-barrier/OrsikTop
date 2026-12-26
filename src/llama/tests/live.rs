@@ -1,7 +1,33 @@
 //! Explicit opt-in checks against a real, local inference server.
 use super::super::*;
-use crate::domain::ServerBackend;
+use crate::domain::{ActivityPhase, ServerBackend};
 use serde_json::json;
+
+fn vllm_model_context(metadata: &Value, model: &str) -> Option<u64> {
+    let mut matching = metadata["data"]
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["id"].as_str() == Some(model));
+    let context = matching.next()?["max_model_len"].as_u64()?;
+    (context > 0 && matching.all(|entry| entry["max_model_len"].as_u64() == Some(context)))
+        .then_some(context)
+}
+
+#[test]
+fn vllm_model_context_uses_only_consistent_metadata_for_the_requested_model() {
+    let metadata = json!({"data": [
+        {"id": "other", "max_model_len": 4096},
+        {"id": "served", "max_model_len": 131072},
+        {"id": "unknown"},
+        {"id": "conflict", "max_model_len": 131072},
+        {"id": "conflict", "max_model_len": 262144},
+        {"id": "invalid", "max_model_len": 0}
+    ]});
+    assert_eq!(vllm_model_context(&metadata, "served"), Some(131_072));
+    for model in ["unknown", "conflict", "invalid", "unlisted"] {
+        assert_eq!(vllm_model_context(&metadata, model), None);
+    }
+}
 
 fn live_request(backend: ServerBackend, model: &str, prompt: &str) -> (&'static str, Value) {
     if backend == ServerBackend::Strata {
@@ -81,7 +107,7 @@ fn live_long_context_backend() {
         .timeout(Duration::from_secs(1800))
         .build()
         .unwrap();
-    if expected == ServerBackend::Strata {
+    let version_source = if expected == ServerBackend::Strata {
         let metrics = client
             .get(endpoint_url(&endpoint, "metrics"))
             .send()
@@ -100,6 +126,65 @@ fn live_long_context_backend() {
             Some(window),
             "Strata configured context does not match the requested test window"
         );
+        "metrics.engine.version"
+    } else if matches!(expected, ServerBackend::Vllm | ServerBackend::Sglang) {
+        let (route, source) = if expected == ServerBackend::Vllm {
+            ("version", "version.version")
+        } else {
+            ("server_info", "server_info.version")
+        };
+        let request = client
+            .get(endpoint_url(&endpoint, route))
+            .timeout(Duration::from_secs(5));
+        let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
+            Ok(key) => request.bearer_auth(key),
+            Err(_) => request,
+        };
+        let response = request.send().expect("backend version request failed");
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            "operator"
+        } else {
+            let metadata = response
+                .error_for_status()
+                .expect("backend version endpoint failed")
+                .json::<Value>()
+                .expect("backend version metadata are not JSON");
+            assert_eq!(
+                metadata["version"].as_str(),
+                Some(version.as_str()),
+                "backend version does not match the requested test version"
+            );
+            source
+        }
+    } else {
+        "operator"
+    };
+    let mut context_source = "operator";
+    if expected == ServerBackend::Strata {
+        context_source = "metrics.engine.context";
+    } else if expected == ServerBackend::Vllm {
+        let request = client
+            .get(endpoint_url(&endpoint, "v1/models"))
+            .timeout(Duration::from_secs(5));
+        let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
+            Ok(key) => request.bearer_auth(key),
+            Err(_) => request,
+        };
+        let response = request.send().expect("vLLM model metadata request failed");
+        if response.status() != reqwest::StatusCode::NOT_FOUND {
+            let metadata = response
+                .error_for_status()
+                .expect("vLLM model metadata endpoint failed")
+                .json::<Value>()
+                .expect("vLLM model metadata are not JSON");
+            if let Some(context) = vllm_model_context(&metadata, &model) {
+                assert_eq!(
+                    context, window,
+                    "vLLM configured context does not match the requested test window"
+                );
+                context_source = "models.max_model_len";
+            }
+        }
     }
     let (path, body) = live_request(expected, &model, &prompt);
     let request = client.post(endpoint_url(&endpoint, path)).json(&body);
@@ -153,7 +238,7 @@ fn live_long_context_backend() {
         .expect("backend did not report actual prompt token count");
     let generated = usage["completion_tokens"].as_u64().unwrap_or_default();
     println!(
-        "backend={backend} version={version} window={window} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
+        "backend={backend} version={version} version_source={version_source} window={window} context_source={context_source} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
     );
     assert!(
         (window * 95 / 100..=window - 128).contains(&tokens),
@@ -189,12 +274,33 @@ fn live_monitor_read_only_soak() {
     let mut latencies = Vec::new();
     let mut good = 0;
     let mut invalid_rates = 0;
+    let mut active = 0;
+    let mut reading = 0;
+    let mut active_prefill_rate = 0;
+    let mut active_prefill_mean = 0;
+    let mut active_context = 0;
     while start.elapsed() < duration {
         let began = Instant::now();
         let sample = monitor.sample();
         latencies.push(began.elapsed());
         if sample.connected && sample.metrics_available && sample.backend == backend {
             good += 1;
+            let phase = classify_phase(&sample);
+            if matches!(
+                phase,
+                ActivityPhase::Prefill | ActivityPhase::Generating | ActivityPhase::Processing
+            ) && !sample.reconnecting
+            {
+                active += 1;
+                reading += usize::from(phase == ActivityPhase::Prefill);
+                active_prefill_rate += usize::from(sample.prompt_tps.is_some());
+                active_prefill_mean += usize::from(sample.request_prefill_mean_tps.is_some());
+                active_context += usize::from(
+                    !sample.context_is_kv_pool
+                        && sample.context_size > 0
+                        && sample.context_used.is_some(),
+                );
+            }
         }
         for (rate, source) in [
             (sample.prompt_tps, sample.prompt_rate_source),
@@ -217,7 +323,7 @@ fn live_monitor_read_only_soak() {
     let p95 = latencies[(count * 95).div_ceil(100) - 1];
     let max = latencies[count - 1];
     println!(
-        "backend={backend:?} seconds={:.2} samples={count} good={good} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
+        "backend={backend:?} seconds={:.2} samples={count} good={good} active={active} reading={reading} active_prefill_rate={active_prefill_rate} active_prefill_mean={active_prefill_mean} active_context={active_context} invalid_rates={invalid_rates} latency_ms(avg/p95/max)={average_ms:.2}/{:.2}/{:.2}",
         start.elapsed().as_secs_f64(),
         p95.as_secs_f64() * 1000.0,
         max.as_secs_f64() * 1000.0

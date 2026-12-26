@@ -4,6 +4,24 @@ All notable changes to OrsikTop will be documented here.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-26
+
+### Added
+
+- **Basalt monitoring.** Identify the Basalt metrics schema, show reported slot
+  context during Decode and at idle, and display Basalt's reported Decode rate.
+  The last engine Prefill mean is labelled separately. Live Prefill and occupied
+  context during Prefill remain dependent on validated server telemetry.
+- **Portable Windows updates.** The Windows ZIP includes a sibling updater.
+  Run `orsiktop update` in PowerShell to check the latest stable GitHub release,
+  verify the archive's SHA-256 and replace the executable in place.
+- Diagnostics lists every reported slot with an unambiguous ID.
+
+### Fixed
+
+- A dotted CTX or KV track shows known capacity with unavailable occupancy.
+- Reject duplicate slot identities and preserve an unknown processing state.
+
 ## [0.9.1] - 2026-12-26
 
 ### Fixed

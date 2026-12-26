@@ -45,7 +45,17 @@ export ORSIKTOP_LIVE_PROMPT=/path/to/tokenizer-sized-prompt.txt
 cargo test --locked live_long_context_backend -- --ignored --nocapture
 ```
 
-The test confirms backend identity. Strata uses `/v1/chat/completions` (the legacy `/v1/completions` route is not available on verified Strata 0.1.79), and its reported engine version and configured context must match the test configuration. Other backends use `/v1/completions`; their version remains operator-supplied. The harness samples OrsikTop's real monitor every
+The test confirms backend identity. Strata uses `/v1/chat/completions` (the legacy `/v1/completions` route is not available on verified Strata 0.1.79), and its reported engine version and configured context must match the test configuration. Other backends use `/v1/completions`. The summary records version provenance as
+`metrics.engine.version` for Strata, `version.version` for vLLM and
+`server_info.version` for SGLang. The vLLM and SGLang metadata probes are
+read-only and time out after five seconds. A missing route (HTTP 404) or an
+operator-supplied llama.cpp version is recorded as `version_source=operator`.
+The summary also records `context_source`. For vLLM, the harness checks the
+selected model's `max_model_len` from `GET /v1/models` before sending a completion,
+when the route and an unambiguous limit are available. Strata uses
+`metrics.engine.context`. If no supported metadata confirms a limit, the
+configured window is recorded as operator-supplied. Request capacity and
+shared KV-cache capacity are reported separately. The harness samples OrsikTop's real monitor every
 250 ms plus HTTP latency during one completion, checks rate provenance and
 finiteness, and verifies the returned prompt-token count rather than estimating
 it from file size. It reports whether live prefill, request mean, decode and
@@ -55,6 +65,18 @@ A missing decode or prefill observation fails the test (repeat with a longer
 answer/uncached prompt or record the unavailable capability). The reported
 context flag is observational, not a requirement for backends without it.
 The test logs numbers and backend/version only, not prompt or completion text.
+
+To observe an existing workload for 60 seconds, set `ORSIKTOP_LIVE_SERVER` to
+the loopback endpoint in the dashboard's environment and run:
+
+```sh
+cargo test --locked live_monitor_read_only_soak -- --ignored --nocapture
+```
+
+This monitor check submits no completion. It reports samples with active work
+and samples in prefill, then counts live prefill, request prefill mean and
+reported slot occupancy separately. With zero active samples, those counts
+describe the capture only and leave active-request support undetermined.
 It exits with failure if the server doesn't return token usage or the prompt
 doesn't fill at least 95% of the configured window. The completion timeout
 is 30 minutes. Use localhost; no external inference endpoint is contacted.

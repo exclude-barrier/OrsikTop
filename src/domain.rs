@@ -900,6 +900,8 @@ pub enum ServerBackend {
     LlamaCpp,
     /// Strata: a recognised JSON telemetry object / reported live phase.
     Strata,
+    /// Basalt: its distinct JSON telemetry shape.
+    Basalt,
     /// SGLang: a Prometheus exposition carrying the `sglang:` namespace.
     Sglang,
     /// vLLM: recognised V1 Prometheus metrics.
@@ -913,6 +915,7 @@ impl ServerBackend {
             ServerBackend::Unknown => "—",
             ServerBackend::LlamaCpp => "llama.cpp",
             ServerBackend::Strata => "Strata",
+            ServerBackend::Basalt => "Basalt",
             ServerBackend::Sglang => "SGLang",
             ServerBackend::Vllm => "vLLM",
         }

@@ -13,11 +13,140 @@ The v0.9.1 release branch prepares the version and changelog. Live SSH or export
 
 ## 0.9.2 — Real inference verification
 
-- [ ] Harden the opt-in live test's evidence (operator-supplied version is not independently verified; record actual build identity where observable).
+- [x] Inventory the backend telemetry sources and document their limits in the matrix below.
+- [x] Record version provenance in the opt-in live test. Verify Strata via `/metrics`, vLLM via `/version` and SGLang via `/server_info` where exposed.
+- [x] Add an opt-in vLLM model context preflight for an unambiguous `max_model_len` from `/v1/models` and record where the requested window came from.
+- [ ] Verify llama.cpp build identity and SGLang model context metadata where exposed. Validate the vLLM preflight against a real server. Track request context capacity separately from aggregate KV-cache capacity.
+- [x] Show a dotted CTX/KV track if capacity is known and occupancy is unavailable. Preserve the numeric distinction between missing data and measured zero.
+- [x] Add a synthetic Strata schema-v1 fixture for correlated slot/request identity, distinct held tokens and prompt progress, and idle retained tokens. [Fixture](../tests/fixtures/strata_telemetry_v1_synthetic.json)
+- [ ] Prioritize the versioned Strata `GET /v1/telemetry` schema. Capture it alongside the legacy endpoints from the installed Mistral build, verify authentication and version boundaries, and add sanitized fixtures for instance changes, slot identity, partial data and stale samples. Keep legacy fallback for a missing route and report authentication or schema errors distinctly. [Versioned field reference](https://github.com/Niko1221/Strata/blob/v0.2.44/docs/TERMINAL_TELEMETRY_FIELDS.md)
+- [ ] Capture sanitized Strata Mistral `/metrics` and `/slots` during an existing request and idle, from the same host environment where the dashboard runs. Record the engine version and whether explicit slot occupancy and request progress are available. An idle read on cf-desktop's Windows loopback at port 8082 reported engine `0.10.0`, slot capacity `262144`, no slot occupancy or prefill counters, and HTTP 404 from `/v1/telemetry`. The port was subsequently unreachable during passive sampling and had no listener in the running Ubuntu environment. Use the same endpoint and environment as the dashboard, and verify backend identity before matching an upstream schema. Basalt's compatible API is one candidate and can be verified by the service name in `/v1/status`. [Basalt v0.10.0 status source](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py)
+- [ ] Validate Strata Prefill and CTX against those samples. If the installed schema matches upstream, evaluate a separately labelled `prompt_read` progress rate only with a stable request identity, proven compute/cache semantics and reset handling. Cover idle, warm reuse, replacement and multiple slots with fixtures.
+- [ ] Compare vLLM and SGLang scrape deltas with usage from the same completed requests on an authorized test host. Include idle, cold, warm and concurrent requests, and verify scheduler or engine grouping before comparing totals.
 - [x] On cf-desktop, inventory OS, driver, GPU, VRAM, running backend and model without exposing credentials. Use the existing live checks in [LIVE_BACKEND_CHECK.md](LIVE_BACKEND_CHECK.md).
 - [ ] Run llama.cpp and Strata cold/warm 128 Ki and 256 Ki token-context checks when the configured model and available memory support them (Strata 256 Ki cold/warm verified below; remaining windows/backends open). Record actual prompt usage, phase, rate provenance, nonnegative finite rates, gaps, and backend version. Do not silently downgrade context.
 - [ ] Check SGLang/vLLM live when supported on available hosts; record unavailable hardware/software as blocked, not passed.
 - [ ] Record real-system overhead/soak versus fixture baseline (60 s read-only real Strata monitor sample verified; full worker/TUI and comparative fixture baseline remain open).
+
+- [ ] Verify SGLang full and sliding-window KV pools separately. Capture matching capacities and occupancy for ordinary and hybrid models before mapping a pool to the UI. The generic `num_used_tokens` can reflect the most occupied pool. [Pinned collector source](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py)
+- [ ] Refresh the historical backend compatibility tables. Keep past live observations tied to their versions and list newer fixture-covered behavior separately.
+
+### Telemetry sources and display semantics
+
+| Backend | Passive telemetry | Request usage and limits | OrsikTop evidence and gap |
+| --- | --- | --- | --- |
+| Strata | JSON `/metrics` reports engine version/context, live decode, request prefill mean and progress while reading. In upstream app tag v0.2.44, `/slots` reports `n_prompt_tokens` but omits `n_prompt_tokens_processed`. Slot counts can represent request or held tokens depending on mode. [Metrics source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L6852-L6905) · [Slot source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L9941-L9959) | Chat responses can report prompt, completion, cache and reasoning counts. Streaming usage and optional progress are visible to the inference client. [Usage source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L9015-L9029) · [Streaming source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L10700-L10725) | OrsikTop reads explicit slot CTX, observed live decode and the separate request prefill mean. Its live Prefill graph requires a supported progress counter. Prior Strata 0.1.79 and Qwen results below establish the sample behavior for that setup. The Mistral instance and its installed schema still need a read-only capture. Upstream versioned telemetry adds sample time, server instance and request identities, model context, slot/work state, rates and quality metadata. These are candidates for a fixture-tested adapter. In the pinned implementation, `rates.prefill_tok_s` carries the request prefill mean. Keep that value labelled as a mean. [Rate mapping](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/strata_cli/client.py#L554-L577) [Versioned endpoint](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L9646-L9653) |
+| vLLM | V1 Prometheus `/metrics` provides generation totals, prompt tokens by source, running and waiting requests, prefix-cache counters and KV usage per engine. Prompt stats can arrive at the first output. [Metrics](https://docs.vllm.ai/en/stable/usage/metrics/) · [Reporting cadence](https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/v1/metrics/stats.py) | OpenAI response usage belongs to the individual request. Optional `prompt_tokens_details.cached_tokens` can corroborate warm reuse. [Chat usage source](https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/entrypoints/openai/chat_completion/serving.py) `/version` reports the package version and `/v1/models` can report `max_model_len` per model. [Version source](https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/entrypoints/serve/instrumentator/basic.py#L51-L54) · [Model metadata](https://docs.vllm.ai/en/v0.34.0/api/vllm/entrypoints/openai/models/serving/#vllm.entrypoints.openai.models.serving.OpenAIServingModels.show_available_models) | OrsikTop uses reported local-compute and decode deltas, completed-request timing aggregates and shared KV readings with compatible per-engine capacity. First-output reporting can concentrate prefill into one scrape interval. Long-context cold/warm validation remains open. |
+| SGLang | Prometheus `/metrics` exposes scheduler/rank token counters, active throughput, queue and KV pool readings with metrics enabled. Counter modes separate prefill input, compute and cache. [Metrics collector](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/observability/metrics_collector.py) | `/server_info` reports the server runtime version. Model weight version and completion usage are separate evidence. OpenAI usage can include cached prompt and reasoning details. [Usage schema](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/entrypoints/openai/protocol.py) [HTTP source](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/entrypoints/http_server.py) · [Native API](https://github.com/sgl-project/sglang/blob/main/docs/docs/basic_usage/native_api.mdx) | OrsikTop uses primary-rank readings, effective input or compute prefill deltas, active throughput, request aggregates and a shared KV pool when capacity matches. Validate source labels and rank changes on a real server. |
+
+The upstream Mistral5 Nano engine can emit prompt progress and prefix reuse. The serving layer exposes progress conditionally, so capture the installed server's API responses before mapping those values. Check route support by version as well. The historical Strata 0.1.79 check observed a 404 for legacy completions, and the newer upstream route surface can differ. [Mistral engine protocol](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/nemochonk_kind.py#L1-L20) · [Serving-layer mapping](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L3616-L3633)
+
+A request's token count, configured context limit, slot occupancy and shared KV capacity have different scopes. Preserve those scopes in the UI and fixtures. Keep unavailable readings explicit. Completed-request timing and usage can validate the dashboard against an external record. Live histories require time-aligned samples with known provenance.
+
+
+### Implementation plan for CTX, Prefill and Decode
+
+**Display contract**
+
+- [ ] Attach source, measurement scope, timestamp and freshness to each displayed value. Distinguish current slot context, retained slot context, shared KV pool and capacity-only states. Use a filled track only for compatible measured usage and capacity. Show measured zero as zero, a dotted track when only capacity is known and a gap in history when a sample is invalid or stale.
+- [ ] Separate backend-reported window rates, rates derived over a scrape interval and request means. Put the rate source and interval in diagnostics. A request mean can remain visible during Decode under its own label. Completion usage provides request totals and can validate telemetry independently.
+- [ ] Keep samples attached to the endpoint, backend instance, request/slot or engine scope that produced them. Reset delta baselines on restart, reconnect, request change, counter rollback or source change. For identical counters that can be delivered late, cross-check phase/epoch and leave a gap if the interval is ambiguous.
+
+**Adapter order**
+
+| Priority | Backend | CTX or KV | Prefill | Decode |
+| --- | --- | --- | --- | --- |
+| 1 | Strata on Qwen4 | Prefer a complete, validated `/v1/telemetry` slot inventory with explicit `held_tokens`, matching request association and a compatible limit. When slot inventory is empty, use a fresh, valid legacy `/slots` pair as reported slot context. Mark idle retained context accordingly. | Keep `rates.prefill_tok_s` and `live.prefill_tok_s_mean` as request means. A prefill delta requires two fresh observations of the same request during reading and evidence of the work counted and cache reuse semantics. | Prefer a fresh backend-reported output rate with defined phase and time window. Use a documented output counter only across a valid, same-instance interval. [Strata schema](https://github.com/Niko1221/Strata/blob/v0.2.44/docs/TERMINAL_TELEMETRY_FIELDS.md) · [Rate mapping](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/strata_cli/client.py#L554-L577) |
+| 2 | llama.cpp | Validate the reported selected-slot token/capacity pair for the tested build and keep any high-water mark separate. | Prefer measured `/slots` counter deltas with stable task IDs. Label aggregated counter fallback with its actual reporting interval and scope. | Validate slot-derived and aggregate output deltas across request completion. Avoid double-counting the tokens already seen in the slot. [Server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) |
+| 3 | vLLM | Use a shared KV-pool track with usage and capacity matched per engine. Report per-model `max_model_len` separately. | Label local-compute counter deltas as reported work per scrape interval. The first output can publish prefill statistics in a batch. Keep finished-request averages separate. | Use matched generation counter deltas with clear engine scope. Reset when the reported engine set changes. [Metrics](https://docs.vllm.ai/en/stable/usage/metrics/) · [Reporting cadence](https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/v1/engine/output_processor.py) |
+| 4 | SGLang | Match usage and capacity by rank and pool. Verify the full and sliding-window pools independently before displaying a hybrid model's KV track. | Use verified scheduler/rank counters. Keep compute, effective input and cache hits distinguishable. | Use the active scheduler's reported throughput or a matched generation delta with its actual interval. Avoid counting replicated ranks twice. [Metrics collector](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py) |
+| 5 | Mistral endpoint and other compatible servers | Verify that endpoint's backend identity first. If it is Basalt, confirm the semantics of `ctx_used/n_ctx` and keep logical context separate from GPU KV. An API that provides only model limits can display capacity only. | For Basalt, require same-request `prefill_done` deltas within prefill and verified cache semantics. An API with only completion usage has no passive live rate. | Verify Basalt's rate and phase or use validated deltas. For other servers, require an independently identified source before enabling live telemetry. [Basalt slot source](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py#L134-L187) |
+
+**Required coverage and how to obtain it**
+
+For each supported backend profile, require an occupied context and measurable
+Prefill and Decode for a controlled active request. A profile identifies the
+server version, enabled telemetry and scope. If the stock API is insufficient,
+the profile includes the collector or server instrumentation needed to pass
+the checks. Track incomplete profiles until the required measurements work.
+
+- [ ] Keep all three dashboard rows populated with a number or an actionable
+  state. Show 0 tok/s for current activity only when a reliable phase or
+  empty active-request inventory confirms idle. Keep a last measured rate
+  with its age when useful. If setup is incomplete, display the missing input
+  and how to enable it. Capacity alone does not establish context occupancy.
+- [ ] Add an opt-in client metrics feed for existing inference requests. Consume
+  explicit token counts, prompt progress and timing from the existing response
+  stream where supported. Export only numeric telemetry, phase and ephemeral
+  correlation. Avoid request content, completion text, credentials and any
+  extra inference. Use timestamps and token-count changes for client-observed
+  throughput. HTTP chunks and text length are not token counters.
+- [ ] **Strata and llama.cpp:** combine server slot counters with optional
+  stream `prompt_progress` where the normal client supports it. Validate
+  cached-prefix semantics on both cold and warm runs. If a Strata build only
+  exposes the request mean or a fixed prompt length, add an upstream/server
+  export for computed Prefill tokens and occupied slot context at decode time.
+  [Strata stream source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L8915-L8931) · [llama.cpp server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+- [ ] **vLLM and SGLang:** use measured engine or scheduler throughput and
+  matching shared KV-pool counters for the server overview. For per-request
+  context and continuous Prefill, validate backend scheduler events or extend
+  the server export to expose processed input, output and current context
+  against the same request and limit. An output stream can supplement Decode
+  when it carries explicit output-token counts. [vLLM metrics](https://docs.vllm.ai/en/stable/usage/metrics/) · [SGLang collector](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py)
+- [ ] **Mistral on a compatible backend:** verify which server it is and test
+  its own explicit context and phase counters. For Basalt, validate
+  `ctx_used`, request-correlated `prefill_done` and decode `tok_s` before
+  graduating the adapter. For a generic OpenAI-compatible endpoint, use a
+  client feed or a server exporter. Request usage alone can support a final
+  token total and cannot recover live prefill or resident context.
+  [Basalt slot producer](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py)
+
+**Verification and rollout**
+
+- [ ] Expose the full validated slot inventory in a scrollable dashboard view. Add engine, rank and pool rows for batching backends with their own scope labels. The field inventory and sources are in [Telemetry verification](TELEMETRY_VERIFICATION.md#dashboard-field-inventory-for-v092). Single-server diagnostics lists all reported, identified slots.
+
+- [ ] First change: add sanitized Qwen4 schema-v1 and legacy fixtures for the observed empty versioned slot inventory, legacy busy/idle slot and request prefill mean. Assert that an empty inventory preserves the legacy CTX pair and produces no live Prefill point from the mean. Implement the smallest adapter change that passes these fixtures.
+- [ ] Add fixture sequences for each backend covering idle, prefill, decode, completion, reconnect, restart, slot reuse, missing fields, stale samples, duplicate series and multiple active requests. Include a warm prefix case and mismatched engine/rank/pool capacities. Assert exact source labels, dashboard tracks and graph gaps, in addition to numeric values.
+- [ ] Confirm each backend on a named build with existing traffic and read-only capture. Record endpoint, phase, scope and sample time, with prompt text, request IDs and credentials removed from the evidence. Use short timeouts, bounded response sizes and existing endpoint credentials. Treat HTTP 404 as an absent optional route and show auth or schema failures explicitly. Release each adapter after both fixture and live checks, and keep unavailable capabilities recorded per backend.
+
+### Evidence — passive Qwen4 observation on cf-desktop
+
+On 2026-12-26, the Windows and Ubuntu loopbacks both reached port 8080.
+Strata reported engine 0.1.79 and model `qwen4-35b-a3b-ud-q4_k_m`.
+During existing generation, legacy `/slots` reported a busy slot with
+`n_prompt_tokens=79` and `n_ctx=262144`. The same count persisted in an
+idle sample. The slot did not report `n_prompt_tokens_processed` or
+`held_tokens`. Legacy `/metrics` reported a request prefill mean of
+650.9 tok/s and reached 614.6 tok/s on a subsequent request. No reading
+phase was observed during this capture.
+
+`GET /v1/telemetry` returned schema 1 with a context of 262144. Its
+`rates.prefill_tok_s` matched the reported request mean. A later active
+sample reported one effective slot, but its `work.slots` array was empty.
+Keep the legacy context observation available for this build when the
+versioned response has a partial slot inventory. This observation covers
+Qwen4 on 8080. Live Prefill during reading and the Mistral endpoint are still
+open. The capture submitted no inference request.
+
+### Evidence — passive Mistral observation on cf-desktop
+
+On 2026-12-26, the Windows loopback at port 8082 reported
+`/v1/status.service=basalt`, engine 0.10.0 and `mistral-5-nano`.
+The JSON metrics shape included `conversation`, `live.slots.queue_depth`
+and `live.kv`. The current adapter recognizes this shape as Basalt.
+`/v1/telemetry` returned HTTP 404.
+
+During an existing request, `/slots` reported logical context rising from
+166576 to 166808 tokens out of 262144. Idle retained context was 166822
+tokens. During prefill the slot returned a planned prompt length in
+`ctx_used` and no `prefill_done` progress sample. The adapter now uses
+`ctx_used` for decoding and idle slots and shows capacity only during
+prefill. It displays the backend's reported Decode rate, observed from
+145.7 to 155.8 tok/s, and separately labels the engine's latest Prefill
+mean as `PP LAST AVG`. That mean was 525.5 tok/s across a request boundary
+and cannot be assigned to the next request or used in the live history.
+Live Prefill and occupied context during prefill remain open. No inference
+request was submitted. [Basalt slot and rate source](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py)
 
 ## 0.9.3 — Hardware and remote sources
 
