@@ -49,7 +49,13 @@ The test confirms backend identity. Strata uses `/v1/chat/completions` (the lega
 `metrics.engine.version` for Strata, `version.version` for vLLM and
 `server_info.version` for SGLang. The vLLM and SGLang metadata probes are
 read-only and time out after five seconds. A missing route (HTTP 404) or an
-operator-supplied llama.cpp version is recorded as `version_source=operator`. The harness samples OrsikTop's real monitor every
+operator-supplied llama.cpp version is recorded as `version_source=operator`.
+The summary also records `context_source`. For vLLM, the harness checks the
+selected model's `max_model_len` from `GET /v1/models` before sending a completion,
+when the route and an unambiguous limit are available. Strata uses
+`metrics.engine.context`. If no supported metadata confirms a limit, the
+configured window is recorded as operator-supplied. Request capacity and
+shared KV-cache capacity are reported separately. The harness samples OrsikTop's real monitor every
 250 ms plus HTTP latency during one completion, checks rate provenance and
 finiteness, and verifies the returned prompt-token count rather than estimating
 it from file size. It reports whether live prefill, request mean, decode and

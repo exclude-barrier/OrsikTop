@@ -3,6 +3,32 @@ use super::super::*;
 use crate::domain::ServerBackend;
 use serde_json::json;
 
+fn vllm_model_context(metadata: &Value, model: &str) -> Option<u64> {
+    let mut matching = metadata["data"]
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["id"].as_str() == Some(model));
+    let context = matching.next()?["max_model_len"].as_u64()?;
+    (context > 0 && matching.all(|entry| entry["max_model_len"].as_u64() == Some(context)))
+        .then_some(context)
+}
+
+#[test]
+fn vllm_model_context_uses_only_consistent_metadata_for_the_requested_model() {
+    let metadata = json!({"data": [
+        {"id": "other", "max_model_len": 4096},
+        {"id": "served", "max_model_len": 131072},
+        {"id": "unknown"},
+        {"id": "conflict", "max_model_len": 131072},
+        {"id": "conflict", "max_model_len": 262144},
+        {"id": "invalid", "max_model_len": 0}
+    ]});
+    assert_eq!(vllm_model_context(&metadata, "served"), Some(131_072));
+    for model in ["unknown", "conflict", "invalid", "unlisted"] {
+        assert_eq!(vllm_model_context(&metadata, model), None);
+    }
+}
+
 fn live_request(backend: ServerBackend, model: &str, prompt: &str) -> (&'static str, Value) {
     if backend == ServerBackend::Strata {
         // Strata exposes chat completions, not the legacy completions route.
@@ -133,6 +159,33 @@ fn live_long_context_backend() {
     } else {
         "operator"
     };
+    let mut context_source = "operator";
+    if expected == ServerBackend::Strata {
+        context_source = "metrics.engine.context";
+    } else if expected == ServerBackend::Vllm {
+        let request = client
+            .get(endpoint_url(&endpoint, "v1/models"))
+            .timeout(Duration::from_secs(5));
+        let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
+            Ok(key) => request.bearer_auth(key),
+            Err(_) => request,
+        };
+        let response = request.send().expect("vLLM model metadata request failed");
+        if response.status() != reqwest::StatusCode::NOT_FOUND {
+            let metadata = response
+                .error_for_status()
+                .expect("vLLM model metadata endpoint failed")
+                .json::<Value>()
+                .expect("vLLM model metadata are not JSON");
+            if let Some(context) = vllm_model_context(&metadata, &model) {
+                assert_eq!(
+                    context, window,
+                    "vLLM configured context does not match the requested test window"
+                );
+                context_source = "models.max_model_len";
+            }
+        }
+    }
     let (path, body) = live_request(expected, &model, &prompt);
     let request = client.post(endpoint_url(&endpoint, path)).json(&body);
     let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
@@ -185,7 +238,7 @@ fn live_long_context_backend() {
         .expect("backend did not report actual prompt token count");
     let generated = usage["completion_tokens"].as_u64().unwrap_or_default();
     println!(
-        "backend={backend} version={version} version_source={version_source} window={window} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
+        "backend={backend} version={version} version_source={version_source} window={window} context_source={context_source} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
     );
     assert!(
         (window * 95 / 100..=window - 128).contains(&tokens),

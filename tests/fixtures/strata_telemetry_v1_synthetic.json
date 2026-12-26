@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "source": "server-v1",
+  "sampled_at": 1800000001.5,
+  "instance": {
+    "id": "synthetic-instance-a",
+    "boot_time": 1800000000,
+    "server": "strata",
+    "state": "ready"
+  },
+  "model": {
+    "id": "synthetic-model",
+    "loaded": true,
+    "context": 262144
+  },
+  "work": {
+    "slots_requested": 2,
+    "slots_effective": 2,
+    "active": 1,
+    "waiting": 0,
+    "queued": 0,
+    "occupied_slots": 1,
+    "requests_omitted": 0,
+    "slots": [
+      {
+        "slot": 0,
+        "group": 0,
+        "replica": null,
+        "request_id": "synthetic-request-a",
+        "state": "reading",
+        "held_tokens": 1024,
+        "prompt_tokens": 4096,
+        "prompt_read": 3072,
+        "generated": 0,
+        "elapsed_s": 1.5,
+        "tok_s": null
+      },
+      {
+        "slot": 1,
+        "group": 0,
+        "replica": null,
+        "request_id": null,
+        "state": "idle",
+        "held_tokens": 8192,
+        "prompt_tokens": null,
+        "prompt_read": null,
+        "generated": null,
+        "elapsed_s": null,
+        "tok_s": null
+      }
+    ],
+    "requests": [
+      {
+        "id": "synthetic-request-a",
+        "state": "reading",
+        "queued_at": 1800000000,
+        "admitted_at": 1800000000,
+        "slot": 0,
+        "group": 0,
+        "replica": null,
+        "prompt_tokens": 4096,
+        "prompt_read": 3072,
+        "generated": 0,
+        "first_engine_token_s": null
+      }
+    ]
+  },
+  "rates": {
+    "answer_tok_s": null,
+    "answer_window_s": null,
+    "prefill_tok_s": 2048,
+    "output_tokens_server_counter": 128
+  },
+  "recent": [],
+  "totals": {
+    "since": 1800000000,
+    "requests": 1,
+    "prompt_tokens": 8192,
+    "output_tokens": 128
+  },
+  "quality": {
+    "request_correlation": "reported",
+    "per_device": "unavailable"
+  }
+}
