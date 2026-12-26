@@ -128,6 +128,26 @@ versioned response has a partial slot inventory. This observation covers
 Qwen4 on 8080. Live Prefill during reading and the Mistral endpoint are still
 open. The capture submitted no inference request.
 
+### Evidence — passive Mistral observation on cf-desktop
+
+On 2026-12-26, the Windows loopback at port 8082 reported
+`/v1/status.service=basalt`, engine 0.10.0 and `mistral-5-nano`.
+The JSON metrics shape included `conversation`, `live.slots.queue_depth`
+and `live.kv`. The current adapter recognizes this shape as Basalt.
+`/v1/telemetry` returned HTTP 404.
+
+During an existing request, `/slots` reported logical context rising from
+166576 to 166808 tokens out of 262144. Idle retained context was 166822
+tokens. During prefill the slot returned a planned prompt length in
+`ctx_used` and no `prefill_done` progress sample. The adapter now uses
+`ctx_used` for decoding and idle slots and shows capacity only during
+prefill. It displays the backend's reported Decode rate, observed from
+145.7 to 155.8 tok/s, and separately labels the engine's latest Prefill
+mean as `PP LAST AVG`. That mean was 525.5 tok/s across a request boundary
+and cannot be assigned to the next request or used in the live history.
+Live Prefill and occupied context during prefill remain open. No inference
+request was submitted. [Basalt slot and rate source](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py)
+
 ## 0.9.3 — Hardware and remote sources
 
 - [ ] Physical Windows NVIDIA validation on cf-desktop (if Windows is active) with NVML, processes, clocks and CLI diagnostics (repeated native build/driver cross-check; WDDM per-process VRAM and local process mapping unavailable).

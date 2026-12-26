@@ -89,7 +89,19 @@ pub(super) fn apply_slots_json(
             stats.spec_n_max = Some(stats.spec_n_max.map_or(n_max, |current| current.max(n_max)));
         }
 
-        let prompt_tokens = slot.get("n_prompt_tokens").and_then(Value::as_u64);
+        let prompt_tokens = if stats.backend == crate::domain::ServerBackend::Basalt {
+            // Basalt supplies the logical context during decode and the retained
+            // context at idle. During prefill it can report the full planned
+            // prompt while only a prefix is processed.
+            match (processing, slot.get("state").and_then(Value::as_str)) {
+                (Some(true), Some("decoding")) | (Some(false), Some("idle")) => {
+                    slot.get("ctx_used").and_then(Value::as_u64)
+                }
+                _ => None,
+            }
+        } else {
+            slot.get("n_prompt_tokens").and_then(Value::as_u64)
+        };
         // Request prompt progress comes only from the explicit
         // `n_prompt_tokens_processed` counter. `n_prompt_tokens` is the slot's
         // context occupancy (CTX) — newer Strata reports only that field and

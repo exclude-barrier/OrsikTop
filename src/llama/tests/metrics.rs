@@ -1764,3 +1764,52 @@ fn strata_reported_phase_overrides_conflicting_slot_or_rate_evidence() {
     stats.deferred_requests = Some(2.0);
     assert_eq!(classify_phase(&stats), ActivityPhase::Queued);
 }
+
+#[test]
+fn basalt_wire_shape_and_slot_context_match_live_mistral_observations() {
+    use crate::domain::ServerBackend;
+
+    let metrics = json!({
+        "engine": {"model":"mistral-5-nano","version":"0.10.0","context":262144},
+        "live": {
+            "state":"generating","tok_s":155.6,"prefill_tok_s_mean":525.5,
+            "slots":{"total":1,"active":1,"queue_depth":0},
+            "kv":{"used_tokens":166576,"capacity_tokens":null}
+        },
+        "conversation": {},
+        "totals": {}
+    });
+    let parsed = parse_metrics_body(&metrics.to_string());
+    let backend = classify_backend(parsed.format, &parsed.samples);
+    assert_eq!(backend, ServerBackend::Basalt);
+    let live = parsed.strata_live.unwrap();
+    assert_eq!(live.decode_tps, Some(155.6));
+    assert_eq!(live.request_prefill_mean_tps, Some(525.5));
+
+    for (state, processing, used, expected) in [
+        ("decoding", true, 166576, Some(166576)),
+        ("idle", false, 166822, Some(166822)),
+        ("prefill", true, 166874, None),
+        ("decoding", true, 262145, None),
+    ] {
+        let slots = json!([{
+            "id":0, "state":state, "is_processing":processing,
+            "n_ctx":262144, "ctx_used":used, "prefill_done":null
+        }]);
+        let mut stats = LlmStats {
+            backend,
+            ..Default::default()
+        };
+        apply_slots_json(&mut stats, &slots).unwrap();
+        assert_eq!(stats.context_size, 262144);
+        assert_eq!(stats.context_used, expected, "{state}");
+        assert_eq!(stats.slot_overview[0].context_used, expected, "{state}");
+
+        let mut strata = LlmStats {
+            backend: ServerBackend::Strata,
+            ..Default::default()
+        };
+        apply_slots_json(&mut strata, &slots).unwrap();
+        assert_eq!(strata.context_used, None);
+    }
+}

@@ -506,6 +506,9 @@ fn connected_probe_report(stats: &LlmStats) -> String {
     if let Some(mean) = stats.request_prefill_mean_tps {
         lines.push(format!("  pp req avg : {mean:.1} tps (not live)"));
     }
+    if let Some(mean) = stats.last_prefill_mean_tps {
+        lines.push(format!("  pp last avg: {mean:.1} tps (Basalt engine)"));
+    }
     lines.join("\n")
 }
 

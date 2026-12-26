@@ -165,7 +165,7 @@ impl LlamaMonitor {
         stats.metrics_available = match parsed.format {
             // A recognised Strata endpoint is available even when a particular
             // sample exposes no counters: the fields stay `—`, not fabricated.
-            Some(MetricsFormat::Strata) => true,
+            Some(MetricsFormat::Strata | MetricsFormat::Basalt) => true,
             Some(MetricsFormat::Sglang | MetricsFormat::Vllm) => true,
             Some(MetricsFormat::Prometheus) => metrics_text.is_some() && !metrics.is_empty(),
             None => false,
@@ -294,7 +294,11 @@ impl LlamaMonitor {
         let format_changed = self.last_metrics_format.is_some()
             && current_format.is_some()
             && self.last_metrics_format != current_format;
-        let since_changed = parsed.format == Some(MetricsFormat::Strata)
+        let json_slot_backend = matches!(
+            parsed.format,
+            Some(MetricsFormat::Strata | MetricsFormat::Basalt)
+        );
+        let since_changed = json_slot_backend
             && parsed.strata_since.is_some()
             && self.last_strata_since.is_some()
             && parsed.strata_since != self.last_strata_since;
@@ -316,7 +320,7 @@ impl LlamaMonitor {
         if format_changed {
             self.last_strata_since = None;
         }
-        if parsed.format == Some(MetricsFormat::Strata) && parsed.strata_since.is_some() {
+        if json_slot_backend && parsed.strata_since.is_some() {
             self.last_strata_since = parsed.strata_since;
         }
 
@@ -372,17 +376,28 @@ impl LlamaMonitor {
         // otherwise report unavailable (`—`) rather than a stale or fabricated
         // speed. Only verified /slots deltas can supply live prefill. The
         // separately reported per-request mean must not enter the live graph.
-        if parsed.format == Some(MetricsFormat::Strata) {
+        if json_slot_backend {
             let live = strata_live.unwrap_or_default();
             use crate::strata::StrataPhase;
             let prompt = match live.phase {
                 Some(StrataPhase::Reading | StrataPhase::Generating) => slot_prompt_live,
                 _ => None,
             };
-            stats.request_prefill_mean_tps = live.request_prefill_mean_tps;
+            if parsed.format == Some(MetricsFormat::Basalt) {
+                stats.last_prefill_mean_tps = live.request_prefill_mean_tps;
+            } else {
+                stats.request_prefill_mean_tps = live.request_prefill_mean_tps;
+            }
             stats.set_live_rates(
                 LiveRate(prompt, RateSource::SlotDelta),
-                LiveRate(live.decode_tps, RateSource::StrataWindow),
+                LiveRate(
+                    live.decode_tps,
+                    if parsed.format == Some(MetricsFormat::Basalt) {
+                        RateSource::BasaltReported
+                    } else {
+                        RateSource::StrataWindow
+                    },
+                ),
             );
             stats.strata_phase = live.phase;
             // Reuse the already-fetched /metrics for active request progress on

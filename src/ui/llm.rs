@@ -327,6 +327,7 @@ pub(super) fn draw_llm(
     };
     let prefill_mean = llm
         .request_prefill_mean_tps
+        .or(llm.last_prefill_mean_tps)
         .filter(|_| llm.prompt_tps.is_none() && fresh);
     let decode_label = if let Some(source) = llm.generation_rate_source.filter(|_| fresh) {
         format!("DECODE {}", source.short_label())
@@ -334,7 +335,11 @@ pub(super) fn draw_llm(
         "DECODE".to_string()
     };
     let prefill_label = if prefill_mean.is_some() {
-        "PP REQ AVG".to_string()
+        if llm.request_prefill_mean_tps.is_some() {
+            "PP REQ AVG".to_string()
+        } else {
+            "PP LAST AVG".to_string()
+        }
     } else if let Some(source) = llm.prompt_rate_source.filter(|_| fresh) {
         format!("PREFILL {}", source.short_label())
     } else {
