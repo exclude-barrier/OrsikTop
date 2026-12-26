@@ -81,7 +81,7 @@ fn live_long_context_backend() {
         .timeout(Duration::from_secs(1800))
         .build()
         .unwrap();
-    if expected == ServerBackend::Strata {
+    let version_source = if expected == ServerBackend::Strata {
         let metrics = client
             .get(endpoint_url(&endpoint, "metrics"))
             .send()
@@ -100,7 +100,10 @@ fn live_long_context_backend() {
             Some(window),
             "Strata configured context does not match the requested test window"
         );
-    }
+        "metrics.engine.version"
+    } else {
+        "operator"
+    };
     let (path, body) = live_request(expected, &model, &prompt);
     let request = client.post(endpoint_url(&endpoint, path)).json(&body);
     let request = match std::env::var("ORSIKTOP_LIVE_API_KEY") {
@@ -153,7 +156,7 @@ fn live_long_context_backend() {
         .expect("backend did not report actual prompt token count");
     let generated = usage["completion_tokens"].as_u64().unwrap_or_default();
     println!(
-        "backend={backend} version={version} window={window} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
+        "backend={backend} version={version} version_source={version_source} window={window} prompt={tokens} generated={generated} prefill={prefill} request_mean={mean} decode={decode} context={context}"
     );
     assert!(
         (window * 95 / 100..=window - 128).contains(&tokens),
