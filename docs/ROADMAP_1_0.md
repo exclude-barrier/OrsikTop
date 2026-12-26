@@ -62,6 +62,45 @@ A request's token count, configured context limit, slot occupancy and shared KV 
 | 4 | SGLang | Match usage and capacity by rank and pool. Verify the full and sliding-window pools independently before displaying a hybrid model's KV track. | Use verified scheduler/rank counters. Keep compute, effective input and cache hits distinguishable. | Use the active scheduler's reported throughput or a matched generation delta with its actual interval. Avoid counting replicated ranks twice. [Metrics collector](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py) |
 | 5 | Mistral endpoint and other compatible servers | Verify that endpoint's backend identity first. If it is Basalt, confirm the semantics of `ctx_used/n_ctx` and keep logical context separate from GPU KV. An API that provides only model limits can display capacity only. | For Basalt, require same-request `prefill_done` deltas within prefill and verified cache semantics. An API with only completion usage has no passive live rate. | Verify Basalt's rate and phase or use validated deltas. For other servers, require an independently identified source before enabling live telemetry. [Basalt slot source](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py#L134-L187) |
 
+**Required coverage and how to obtain it**
+
+For each supported backend profile, require an occupied context and measurable
+Prefill and Decode for a controlled active request. A profile identifies the
+server version, enabled telemetry and scope. If the stock API is insufficient,
+the profile includes the collector or server instrumentation needed to pass
+the checks. Track incomplete profiles until the required measurements work.
+
+- [ ] Keep all three dashboard rows populated with a number or an actionable
+  state. Show 0 tok/s for current activity only when a reliable phase or
+  empty active-request inventory confirms idle. Keep a last measured rate
+  with its age when useful. If setup is incomplete, display the missing input
+  and how to enable it. Capacity alone does not establish context occupancy.
+- [ ] Add an opt-in client metrics feed for existing inference requests. Consume
+  explicit token counts, prompt progress and timing from the existing response
+  stream where supported. Export only numeric telemetry, phase and ephemeral
+  correlation. Avoid request content, completion text, credentials and any
+  extra inference. Use timestamps and token-count changes for client-observed
+  throughput. HTTP chunks and text length are not token counters.
+- [ ] **Strata and llama.cpp:** combine server slot counters with optional
+  stream `prompt_progress` where the normal client supports it. Validate
+  cached-prefix semantics on both cold and warm runs. If a Strata build only
+  exposes the request mean or a fixed prompt length, add an upstream/server
+  export for computed Prefill tokens and occupied slot context at decode time.
+  [Strata stream source](https://github.com/Niko1221/Strata/blob/v0.2.44/terminal/serve/server.py#L8915-L8931) · [llama.cpp server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+- [ ] **vLLM and SGLang:** use measured engine or scheduler throughput and
+  matching shared KV-pool counters for the server overview. For per-request
+  context and continuous Prefill, validate backend scheduler events or extend
+  the server export to expose processed input, output and current context
+  against the same request and limit. An output stream can supplement Decode
+  when it carries explicit output-token counts. [vLLM metrics](https://docs.vllm.ai/en/stable/usage/metrics/) · [SGLang collector](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/observability/metrics_collector.py)
+- [ ] **Mistral on a compatible backend:** verify which server it is and test
+  its own explicit context and phase counters. For Basalt, validate
+  `ctx_used`, request-correlated `prefill_done` and decode `tok_s` before
+  graduating the adapter. For a generic OpenAI-compatible endpoint, use a
+  client feed or a server exporter. Request usage alone can support a final
+  token total and cannot recover live prefill or resident context.
+  [Basalt slot producer](https://github.com/jesdga95/basalt/blob/v0.10.0/serve/service_status.py)
+
 **Verification and rollout**
 
 - [ ] First change: add sanitized Qwen4 schema-v1 and legacy fixtures for the observed empty versioned slot inventory, legacy busy/idle slot and request prefill mean. Assert that an empty inventory preserves the legacy CTX pair and produces no live Prefill point from the mean. Implement the smallest adapter change that passes these fixtures.
